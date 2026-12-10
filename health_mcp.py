@@ -5,6 +5,9 @@ import sys
 from pathlib import Path
 from typing import Annotated, Literal
 
+if sys.version_info < (3, 11):
+    from exceptiongroup import ExceptionGroup
+
 from itsdangerous import BadData, URLSafeTimedSerializer
 from pydantic import BaseModel, Field
 

@@ -8,7 +8,7 @@ Choose an installation method. First-time setup asks you to choose a password fo
 
 | System | Start here |
 | --- | --- |
-| Linux, native | Run `python3 setupapp.py` from this repository. Use Python 3.11 or newer. |
+| Linux, native | Run `python3 setupapp.py` from this repository. Use Python 3.10 or newer. |
 | macOS, native | Install Homebrew, then run `./mac/install.sh`. See the [macOS instructions](mac/README.md). |
 | Windows | Start Docker Desktop in Linux container mode, then run `./windows/install.ps1` in PowerShell. See the [Windows instructions](windows/README.md). |
 | Docker | Run `./docker/install.sh` on Linux, or follow the [Docker instructions](docker/README.md) for manual setup. |

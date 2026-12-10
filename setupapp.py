@@ -210,8 +210,8 @@ def main():
     parser.add_argument('--verify', action='store_true', help='Run both synthetic Ollama harnesses before launch.')
     args = parser.parse_args()
     container = os.environ.get('DARNAHI_CONTAINER') == '1'
-    if sys.version_info < (3, 11):
-        raise RuntimeError('Use Python 3.11 or newer. Python 3.12 is the Docker build version.')
+    if sys.version_info < (3, 10):
+        raise RuntimeError('Use Python 3.10 or newer. Python 3.12 is the Docker build version.')
     if platform.system() == 'Windows':
         raise RuntimeError('Run windows/install.ps1 with Docker Desktop on Windows.')
 
