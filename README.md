@@ -1,5 +1,7 @@
 # Darnahi Agentic
 
+<img src="https://github.com/seapoe1809/Health_server/blob/main/static/favicon.png" width =150, height=150>
+
 Darnahi Agentic is a self-hosted health record workspace. Keep records and symptom notes, review your Chartit history, and ask Darnabot questions about your files and attachments through a local Ollama model. The Wellness tracker and specialty agents run inside the main app.
 
 ## Install and run
