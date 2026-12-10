@@ -1,0 +1,16 @@
+Flask>=3.1,<4
+Flask-Login>=0.6,<1
+Flask-Bcrypt>=1,<2
+Flask-SQLAlchemy>=3.1,<4
+cryptography>=44
+gunicorn>=23,<27
+gradio>=6.33,<7
+matplotlib>=3.9,<4
+mcp==1.26.0
+numpy>=1.26,<3
+Pillow>=10,<14
+pydantic>=2,<3
+pydicom>=3,<4
+PyMuPDF>=1.24,<3
+pyzipper>=0.3.6,<1
+qrcode>=8,<9

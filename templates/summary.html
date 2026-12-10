@@ -1,0 +1,54 @@
+{% extends 'base.html' %}
+{% block title %}Records · Darnahi{% endblock %}
+{% block main %}
+<h1>Records</h1>
+<p>Find uploaded files and personal notes.</p>
+<div class="actions">
+  <a class="button primary" href="{{ url_for('upload_file') }}">Add a file</a>
+  <a class="button" href="{{ url_for('edit_note') }}">Write a note</a>
+  <a class="button" href="{{ url_for('share') }}">Share records</a>
+  <form method="post" action="{{ url_for('index_existing_records') }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <button type="submit">Analyze existing files</button>
+  </form>
+</div>
+<form class="search" action="{{ url_for('dicom_files') }}">
+  <label for="record-search">Search records</label>
+  <div class="actions">
+    <input id="record-search" type="search" name="search" maxlength="120" value="{{ search }}">
+    <button type="submit">Search</button>
+    {% if search %}<a class="button" href="{{ url_for('dicom_files') }}">Clear</a>{% endif %}
+  </div>
+</form>
+<section class="section" aria-labelledby="results-title">
+  <h2 id="results-title">{{ 'Search results' if search else 'Saved records' }}</h2>
+  {% if groups %}
+  {% for kind, days in groups %}
+  <section class="section" aria-labelledby="record-type-{{ loop.index }}">
+    <h3 id="record-type-{{ loop.index }}">{{ kind }}</h3>
+    {% for day, items in days %}
+    <h4 class="record-date"><time datetime="{{ day.isoformat() }}">{{ day.isoformat() }}</time></h4>
+    <ul class="record-list">
+      {% for note, record in items %}
+      <li>
+        {% if note %}
+        <a class="record" href="{{ url_for('view_note', note_id=note.id) }}"><strong>{{ note.title }}</strong><span>Personal note{% if note.time_entry %} · {{ note.time_entry.clock.strftime('%H:%M') }}{% endif %}</span></a>
+        {% else %}
+        <a class="record" href="{{ url_for('display_file', filename=record.name) }}">
+          <strong>{{ record.name }}</strong><span>{{ record.kind }} · {{ record.size | filesizeformat }}</span>
+          {% set details, keywords = record.tags | document_tags %}
+          {% if details.Summary %}<span>{{ details.Summary }}</span><span>{{ details.Type }} · {{ details.Date }}</span>{% endif %}
+          {% if keywords %}<span>Bot tags · {{ keywords | join(' · ') }}</span>{% endif %}
+        </a>
+        {% endif %}
+      </li>
+      {% endfor %}
+    </ul>
+    {% endfor %}
+  </section>
+  {% endfor %}
+  {% elif search %}<p class="panel">No records match your search. Try a shorter term.</p>
+  {% else %}<p class="panel">No records yet. Add a file or write a note to get started.</p>{% endif %}
+</section>
+<a class="text-link" href="{{ url_for('folder_index') }}">Browse all account files</a>
+{% endblock %}

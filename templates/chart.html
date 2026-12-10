@@ -1,0 +1,101 @@
+{% extends 'base.html' %}
+{% block title %}Chartit · Darnahi{% endblock %}
+{% block main %}
+<a class="text-link" href="{{ url_for('home') }}">← Home</a>
+<div class="actions heading-row">
+  <h1>Chartit</h1>
+  {% if chart_data and not editing %}
+  <a class="button pencil" href="{{ url_for('chart', edit=1) }}" aria-label="Edit chart" title="Edit chart">✎</a>
+  {% endif %}
+</div>
+{% macro field_view(node, field) %}
+  {% set kind = node.get('dataType') %}
+  {% set label = node.get('question', '') %}
+  {% set children = node.get('items', []) %}
+  {% if kind == 'SECTION' or children %}
+  <fieldset class="stack panel" id="chart-section-{{ field }}">
+    <legend>{{ label if node.get('linkId') != '/medications' else 'Medication details' }}</legend>
+    {% for child in children %}{{ field_view(child, field ~ '-' ~ loop.index0) }}{% endfor %}
+  </fieldset>
+  {% elif not editing %}
+  {% set value = node.get('value') %}
+  {% if value %}<p><strong>{{ label }}</strong> {{ value.get('text', value.get('display', '')) if value is mapping else value }}</p>{% endif %}
+  {% elif kind == 'DT' %}
+  <label>{{ label }} <input name="{{ field }}" type="date" value="{{ node.get('value') or '' }}"></label>
+  {% elif kind == 'ST' %}
+  <label>{{ label }} <input name="{{ field }}" value="{{ node.get('value') or '' }}"></label>
+  {% elif kind == 'TX' %}
+  <label>{{ label }} <textarea name="{{ field }}" rows="3">{{ node.get('value') or '' }}</textarea></label>
+  {% elif kind == 'CWE' %}
+  {% set value = node.get('value') %}
+  {% set answers = chart_choices(node) %}
+  {% if answers %}
+  <label>{{ label }}
+    <select name="{{ field }}">
+      <option value="">Choose an answer</option>
+      {% for answer in answers %}
+      <option value="{{ loop.index0 }}" {% if answer == value %}selected{% endif %}>{{ answer.get('text', '') }}</option>
+      {% endfor %}
+      {% if value and value not in answers %}<option value="existing" selected>{{ value.get('text', '') if value is mapping else value }}</option>{% endif %}
+    </select>
+  </label>
+  {% else %}
+  <label>{{ label }}
+    <input name="{{ field }}" maxlength="250" value="{{ value.get('text', '') if value is mapping else value or '' }}">
+  </label>
+  {% endif %}
+  {% endif %}
+{% endmacro %}
+{% if chart_data %}
+{% set nodes = chart_data.get('items', []) %}
+{% set medications = namespace(last='new') %}
+{% if editing %}
+<form method="post" class="stack chart-fields" enctype="multipart/form-data">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <input type="hidden" name="chart_revision" value="{{ chart_revision }}">
+{% else %}
+<div class="stack chart-fields">
+{% endif %}
+  {% for node in nodes %}
+    {% if node.get('linkId') not in ['/medications', '/conditions'] %}
+      {{ field_view(node, loop.index0|string) }}
+    {% endif %}
+  {% endfor %}
+  <section class="panel stack" id="chart-medications" aria-labelledby="medications-title">
+    <h2 id="medications-title">Medications</h2>
+    {% for node in nodes %}
+      {% if node.get('linkId') == '/medications' %}
+        {% set medications.last = loop.index0 %}
+        {{ field_view(node, loop.index0|string) }}
+      {% endif %}
+    {% endfor %}
+    {% if editing %}<button type="submit" name="add_medication" value="{{ medications.last }}">Add another medication</button>{% endif %}
+    {% if medications.last == 'new' and not editing %}<p>No medications recorded.</p>{% endif %}
+  </section>
+  {% for key, label in history_labels.items() %}
+  {% set section = history.get(key, {}) %}
+  <section class="panel stack" aria-labelledby="history-{{ key }}">
+    <h2 id="history-{{ key }}">{{ label }}</h2>
+    {% if key == 'past' %}
+      {% for node in nodes %}{% if node.get('linkId') == '/conditions' %}{{ field_view(node, loop.index0|string) }}{% endif %}{% endfor %}
+    {% endif %}
+    {% if editing %}
+    <label>{{ label }} notes <textarea name="history_{{ key }}" rows="3" maxlength="5000">{{ section.get('text', '') }}</textarea></label>
+    <label>Attach to {{ label | lower }} <input type="file" name="attachment_{{ key }}" accept="image/*,application/pdf" multiple></label>
+    {% elif section.get('text') %}
+    <p class="note-body">{{ section.text }}</p>
+    {% endif %}
+    {% for filename in section.get('attachments', []) %}
+    <a class="text-link" href="{{ url_for('display_file', filename=filename) }}">{{ filename }}</a>
+    {% endfor %}
+    {% if key == 'immunization' %}<a class="text-link" href="{{ url_for('immunization_tracker') }}">Wellness tracker</a>{% endif %}
+  </section>
+  {% endfor %}
+  {% if editing %}
+  <div class="actions"><button type="submit" class="primary">Save chart</button><a class="button" href="{{ url_for('chart') }}">Cancel</a></div>
+</form>
+  {% else %}
+</div>
+  {% endif %}
+{% endif %}
+{% endblock %}

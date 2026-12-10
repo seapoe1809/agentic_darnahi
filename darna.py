@@ -1,0 +1,1988 @@
+##Sets up the flask server for viewing locally at {ip_address}:3001
+#/* DARNA.HI
+# * Copyright (c) 2023 Seapoe1809   <https://github.com/seapoe1809>
+# * Copyright (c) 2023 pnmeka   <https://github.com/pnmeka>
+# * 
+# *
+# *   This program is free software: you can redistribute it and/or modify
+# *   it under the terms of the GNU General Public License as published by
+# *   the Free Software Foundation, either version 3 of the License, or
+# *   (at your option) any later version.
+# *
+# *   This program is distributed in the hope that it will be useful,
+# *   but WITHOUT ANY WARRANTY; without even the implied warranty of
+# *   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+# *   GNU General Public License for more details.
+# *
+# *   You should have received a copy of the GNU General Public License
+# *   along with this program. If not, see <http://www.gnu.org/licenses/>.
+# */
+import hashlib
+import hmac
+import io
+import ipaddress
+import json
+import os
+import re
+import secrets
+import shutil
+import socket
+import subprocess
+import tempfile
+from collections import defaultdict
+from copy import deepcopy
+from dataclasses import replace
+from datetime import date, datetime, timedelta
+from pathlib import Path
+from time import time
+
+import numpy as np
+import pydicom
+import qrcode
+from flask import (
+    Flask, abort, flash, jsonify, make_response, redirect, render_template, request,
+    send_file, session, url_for,
+)
+from flask_bcrypt import Bcrypt
+from flask_login import LoginManager, UserMixin, current_user, login_required, login_user, logout_user
+from flask_sqlalchemy import SQLAlchemy
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+from sqlalchemy.dialects.sqlite import insert
+
+from ask_intelligence import ATTACHMENT_REFERENCE, attachment_context, read_attachment
+from chart_intelligence import TOPICS, chart_topics, demographic_fields, render_chart_facts
+from health_mcp import HealthReadUnavailable, health_reads, make_grant, record_version
+from local_assistant import ModelUnavailable, answer_question, draft_note, explain_excerpts, summarize_specialty, tag_document
+from local_assistant import default_model, embedding_model, embed_texts, installed_agent_models, selected_model
+from local_assistant import answer_with_codex, codex_model, compact_conversation
+from record_intelligence import (
+    AnalysisUnavailable, SUPPORTED_TYPES, extract_record, record_question, recorded_fact_question,
+    relevant_excerpts, search_terms,
+)
+from records import (
+    MAX_FILE_BYTES, RECORD_TYPES, ScannerUnavailable, document_tags, find_record, list_records,
+    record_type, store_uploads,
+)
+from record_sharing import ARCHIVE_NAME, SHARE_MINUTES, ShareUnavailable, build_archive, start_share
+from specialties import NOTE_CATEGORIES, SCOPES, bundled_package
+from wellness import RECOMMENDATIONS, completion_score, recommended_items
+
+BASE_DIR = Path(__file__).resolve().parent
+app = Flask(__name__, instance_path=os.environ.get('DARNAHI_INSTANCE_PATH'))
+local_scanner = Path(app.instance_path) / 'clamav' / 'scan'
+local_ocr = Path(app.instance_path) / 'tesseract' / 'ocr'
+app.config.update(
+    SQLALCHEMY_DATABASE_URI='sqlite:///users.db',
+    RECORD_ROOT=Path(os.environ.get('DARNAHI_RECORD_ROOT', BASE_DIR)).resolve(),
+    SESSION_COOKIE_HTTPONLY=True,
+    SESSION_COOKIE_SAMESITE='Lax',
+    SESSION_COOKIE_SECURE=os.environ.get('DARNAHI_HTTPS') == '1',
+    PERMANENT_SESSION_LIFETIME=timedelta(hours=2),
+    SESSION_REFRESH_EACH_REQUEST=False,
+    MAX_CONTENT_LENGTH=128 * 1024 * 1024,
+    UPLOAD_SCANNER=os.environ.get(
+        'DARNAHI_UPLOAD_SCANNER',
+        shutil.which('clamscan') or (str(local_scanner) if local_scanner.is_file() else 'clamscan'),
+    ),
+    OCR_COMMAND=os.environ.get('DARNAHI_TESSERACT', shutil.which('tesseract') or
+                               (str(local_ocr) if local_ocr.is_file() else 'tesseract')),
+)
+
+
+def session_key():
+    configured = os.environ.get('DARNAHI_SECRET_KEY')
+    if configured:
+        if len(configured) < 32:
+            raise ValueError('DARNAHI_SECRET_KEY must contain at least 32 characters')
+        return configured
+    directory = Path(app.instance_path)
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    path = directory / 'session.key'
+    if not path.exists():
+        with tempfile.NamedTemporaryFile(dir=directory) as temporary:
+            temporary.write(secrets.token_hex(32).encode())
+            temporary.flush()
+            try:
+                os.link(temporary.name, path)
+            except FileExistsError:
+                pass
+    return path.read_text()
+
+
+app.secret_key = session_key()
+bcrypt = Bcrypt(app)
+db = SQLAlchemy(app)
+login_manager = LoginManager(app)
+login_manager.login_view = 'login'
+
+
+class User(db.Model, UserMixin):
+    id = db.Column(db.Integer, primary_key=True)
+    username = db.Column(db.String(80), unique=True)
+    password = db.Column(db.String(120))
+    login_alias = db.relationship('AccountLogin', uselist=False)
+
+    @property
+    def login_name(self):
+        return self.login_alias.name if self.login_alias else self.username
+
+    def get_paths(self):
+        legacy_roots = {'ADMIN': 'Health_files', 'USER1': 'Health_files2'}
+        folder_name = legacy_roots.get(self.username, f'Health_files_{self.username}')
+        folder = Path(app.config['RECORD_ROOT'])
+        account = folder / folder_name
+        if account.parent != folder or account.is_symlink():
+            abort(404)
+        return {
+            'HS_path': str(BASE_DIR),
+            'APP_dir': str(BASE_DIR / 'install_module'),
+            'folderpath': str(account),
+            'ocr_files': str(account / 'ocr_files'),
+            'upload_dir': str(account / 'upload'),
+            'summary_dir': str(account / 'summary'),
+        }
+
+
+class AccountLogin(db.Model):
+    user_id = db.Column(db.Integer, db.ForeignKey('user.id'), primary_key=True)
+    name = db.Column(db.String(80), nullable=False, unique=True)
+    revision = db.Column(db.String(48), nullable=False, default=lambda: secrets.token_urlsafe(24))
+
+
+class AssistantTurn(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey('user.id'), nullable=False)
+    thread = db.Column(db.String(48), nullable=False)
+    message = db.Column(db.Text, nullable=False)
+    __table_args__ = (db.Index('assistant_turn_scope', 'user_id', 'thread', 'id'),)
+
+
+class AssistantReply(db.Model):
+    turn_id = db.Column(db.Integer, db.ForeignKey('assistant_turn.id'), primary_key=True)
+    response = db.Column(db.Text, nullable=False)
+
+
+class AssistantAttachment(db.Model):
+    turn_id = db.Column(db.Integer, db.ForeignKey('assistant_turn.id'), primary_key=True)
+    name = db.Column(db.String(255), nullable=False)
+    chunks = db.Column(db.JSON, nullable=False)
+    image = db.Column(db.Text)
+
+
+class AssistantMemory(db.Model):
+    user_id = db.Column(db.Integer, db.ForeignKey('user.id'), primary_key=True)
+    thread = db.Column(db.String(48), primary_key=True)
+    through_id = db.Column(db.Integer, nullable=False)
+    summary = db.Column(db.Text, nullable=False)
+
+
+class AssistantSource(db.Model):
+    turn_id = db.Column(db.Integer, db.ForeignKey('assistant_turn.id'), primary_key=True)
+    position = db.Column(db.Integer, primary_key=True)
+    filename = db.Column(db.Text)
+    page = db.Column(db.Integer)
+
+
+class AssistantSourceVersion(db.Model):
+    turn_id = db.Column(db.Integer, db.ForeignKey('assistant_turn.id'), primary_key=True)
+    position = db.Column(db.Integer, primary_key=True)
+    version = db.Column(db.String(50), nullable=False)
+
+
+class RecordAnalysis(db.Model):
+    user_id = db.Column(db.Integer, db.ForeignKey('user.id'), primary_key=True)
+    filename = db.Column(db.Text, primary_key=True)
+    modified = db.Column(db.BigInteger, nullable=False)
+    size = db.Column(db.Integer, nullable=False)
+    chunks = db.Column(db.Text, nullable=False)
+    tags = db.Column(db.JSON, nullable=False)
+
+    def matches(self, record):
+        return record and self.modified == record.modified and self.size == record.size
+
+
+class RecordVectors(db.Model):
+    user_id = db.Column(db.Integer, db.ForeignKey('user.id'), primary_key=True)
+    filename = db.Column(db.Text, primary_key=True)
+    modified = db.Column(db.BigInteger, nullable=False)
+    size = db.Column(db.Integer, nullable=False)
+    model = db.Column(db.String(160), nullable=False)
+    vectors = db.Column(db.LargeBinary, nullable=False)
+
+    def matches(self, record):
+        return (self.modified, self.size, self.model) == (record.modified, record.size, vector_recipe())
+
+
+def vector_recipe():
+    return f'{embedding_model()}:text-v2'
+
+
+class AnalysisJob(db.Model):
+    user_id = db.Column(db.Integer, db.ForeignKey('user.id'), primary_key=True)
+    filename = db.Column(db.Text, primary_key=True)
+    modified = db.Column(db.BigInteger, nullable=False)
+    size = db.Column(db.Integer, nullable=False)
+    state = db.Column(db.String(16), nullable=False, index=True)
+    available = db.Column(db.Integer, nullable=False)
+    attempts = db.Column(db.Integer, nullable=False, default=0)
+    message = db.Column(db.String(250))
+
+
+class PersonalNote(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey('user.id'), nullable=False, index=True)
+    title = db.Column(db.String(120), nullable=False)
+    body = db.Column(db.Text, nullable=False)
+    date = db.Column(db.Date, nullable=False)
+    time_entry = db.relationship('PersonalNoteTime', uselist=False, lazy='joined')
+
+    @property
+    def recorded_at(self):
+        day = self.date.isoformat()
+        return f'{day}T{self.time_entry.clock.strftime("%H:%M")}' if self.time_entry else day
+
+
+class PersonalNoteTime(db.Model):
+    note_id = db.Column(db.Integer, db.ForeignKey('personal_note.id'), primary_key=True)
+    clock = db.Column(db.Time, nullable=False)
+
+
+class PersonalNoteCategory(db.Model):
+    note_id = db.Column(db.Integer, db.ForeignKey('personal_note.id'), primary_key=True)
+    category = db.Column(db.String(40), nullable=False)
+
+
+class SpecialtyAccess(db.Model):
+    user_id = db.Column(db.Integer, db.ForeignKey('user.id'), primary_key=True)
+    agent = db.Column(db.String(32), primary_key=True)
+    version = db.Column(db.Integer, nullable=False)
+    revision = db.Column(db.String(48), nullable=False)
+
+
+class EnabledModule(db.Model):
+    user_id = db.Column(db.Integer, db.ForeignKey('user.id'), primary_key=True)
+    module = db.Column(db.String(40), primary_key=True)
+
+
+class OllamaPreference(db.Model):
+    user_id = db.Column(db.Integer, db.ForeignKey('user.id'), primary_key=True)
+    model = db.Column(db.String(120), nullable=False)
+
+
+class CodexPreference(db.Model):
+    user_id = db.Column(db.Integer, db.ForeignKey('user.id'), primary_key=True)
+
+
+def codex_enabled():
+    return db.session.get(CodexPreference, current_user.id) is not None
+
+
+def ollama_preference():
+    if current_user.is_authenticated:
+        row = db.session.get(OllamaPreference, current_user.id)
+        return row.model if row else None
+    return None
+
+
+app.extensions['darnahi_ollama_preference'] = ollama_preference
+
+
+class Immunization(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey('user.id'), nullable=False, index=True)
+    person = db.Column(db.String(80), nullable=False)
+    vaccine = db.Column(db.String(120), nullable=False)
+    given = db.Column(db.Date, nullable=False)
+    note = db.Column(db.Text, nullable=False, default='')
+    attachment = db.Column(db.Text)
+    detail = db.relationship('WellnessEntryDetail', uselist=False, lazy='joined')
+
+    @property
+    def kind(self):
+        return self.detail.kind if self.detail else 'immunization'
+
+
+class WellnessEntryDetail(db.Model):
+    entry_id = db.Column(db.Integer, db.ForeignKey('immunization.id'), primary_key=True)
+    kind = db.Column(db.String(16), nullable=False)
+    recommendation = db.Column(db.String(32))
+
+
+class WellnessProfile(db.Model):
+    user_id = db.Column(db.Integer, db.ForeignKey('user.id'), primary_key=True)
+    birth = db.Column(db.Date, nullable=False)
+    sex = db.Column(db.String(16), nullable=False)
+
+
+@login_manager.user_loader
+def load_user(user_id):
+    if not user_id.isdecimal():
+        return None
+    key = session.get('auth_revision', '')
+    user = db.session.get(User, int(user_id))
+    if user and hmac.compare_digest(key, password_revision(user)):
+        return user
+    return None
+
+
+def password_revision(user):
+    material = f'{user.password}\0{user.login_alias.revision}' if user.login_alias else user.password
+    return hashlib.sha256(material.encode()).hexdigest()
+
+
+def valid_username(username):
+    return bool(re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{2,31}', username))
+
+
+@app.cli.command('upgrade-schema')
+def upgrade_schema():
+    """Create additive tables while preserving existing accounts and records."""
+    db.create_all()
+
+
+def csrf_token():
+    if 'csrf' not in session:
+        session['csrf'] = secrets.token_urlsafe(32)
+    return session['csrf']
+
+
+app.jinja_env.globals['csrf_token'] = csrf_token
+app.jinja_env.filters['document_tags'] = document_tags
+
+
+@app.context_processor
+def appearance():
+    preference = request.cookies.get('darnahi_theme')
+    return {'display_theme': preference if preference in {'light', 'dark'} else None}
+
+
+@app.before_request
+def validate_request():
+    if request.method in {'POST', 'PUT', 'PATCH', 'DELETE'}:
+        sent = request.headers.get('X-CSRF-Token') or request.form.get('csrf_token', '')
+        expected = session.get('csrf')
+        if not expected or not hmac.compare_digest(sent.encode(), expected.encode()):
+            abort(400, 'Refresh the page and try again.')
+
+
+@app.after_request
+def protect_responses(response):
+    if request.endpoint != 'static':
+        response.headers['Cache-Control'] = 'no-store'
+        response.headers['X-Content-Type-Options'] = 'nosniff'
+        response.headers['Referrer-Policy'] = 'no-referrer'
+        response.headers['X-Frame-Options'] = 'SAMEORIGIN'
+    return response
+
+
+@app.route('/login', methods=['GET', 'POST'])
+def login():
+    error = None
+    if request.method == 'POST':
+        username = request.form.get('username', '').strip()
+        password = request.form.get('password', '')
+        alias = AccountLogin.query.filter_by(name=username).first()
+        user = db.session.get(User, alias.user_id) if alias else User.query.filter_by(username=username).first()
+        if user and user.login_name != username:
+            user = None
+        if user and 0 < len(password.encode()) <= 72 and bcrypt.check_password_hash(user.password, password):
+            session.clear()
+            session.permanent = True
+            login_user(user)
+            session['auth_revision'] = password_revision(user)
+            session['thread'] = secrets.token_urlsafe(24)
+            return redirect(url_for('home'), code=303)
+        error = 'The username or password is incorrect. Try again.'
+    return render_template('login.html', error=error), 401 if error else 200
+
+
+@app.get('/protected')
+@login_required
+def protected():
+    return redirect(url_for('home'))
+
+
+@app.post('/logout')
+@login_required
+def logout():
+    logout_user()
+    session.clear()
+    return redirect(url_for('login'), code=303)
+
+
+@app.get('/')
+@login_required
+def home():
+    quotes = list(json.loads((BASE_DIR / 'darnabot' / 'motivation.json').read_text()).values())
+    return render_template('index.html', active='home', immunization_enabled=immunization_enabled(),
+                           motivation=quotes[date.today().toordinal() % len(quotes)])
+
+
+@app.get('/settings')
+@login_required
+def settings():
+    try:
+        models = installed_agent_models()
+        inventory_error = None
+    except ModelUnavailable as error:
+        models, inventory_error = {}, str(error)
+    return render_template('settings.html', active='settings', ollama_models=models,
+                           ollama_inventory_error=inventory_error, ollama_current=selected_model(),
+                           ollama_saved=ollama_preference(), ollama_default=default_model(),
+                           codex_model=codex_model(), codex_enabled=codex_enabled(),
+                           can_stop_server='darnahi_stop' in app.extensions)
+
+
+@app.post('/settings/theme')
+@login_required
+def save_theme():
+    theme = request.form.get('theme')
+    if theme not in {'light', 'dark', 'system'}:
+        abort(400, 'Choose a display theme.')
+    response = redirect(url_for('settings'), code=303)
+    cookie = {'secure': app.config['SESSION_COOKIE_SECURE'], 'httponly': True, 'samesite': 'Lax'}
+    if theme == 'system':
+        response.delete_cookie('darnahi_theme', **cookie)
+    else:
+        response.set_cookie('darnahi_theme', theme, max_age=365 * 24 * 60 * 60, **cookie)
+    return response
+
+
+@app.post('/settings/stop-server')
+@login_required
+def stop_server():
+    if current_user.username != 'ADMIN':
+        abort(403)
+    stop = app.extensions.get('darnahi_stop')
+    if stop is None:
+        abort(503, 'Start Darnahi with its launcher to enable remote shutdown.')
+    response = make_response(render_template('server_stopping.html', active='settings'), 202)
+    response.call_on_close(stop)
+    return response
+
+
+@app.post('/settings/assistant/provider')
+@login_required
+def save_assistant_provider():
+    provider = request.form.get('provider')
+    if provider == 'codex' and codex_model():
+        db.session.execute(insert(CodexPreference).values(user_id=current_user.id).on_conflict_do_nothing())
+        flash('OpenAI Codex enabled for general questions.')
+    elif provider == 'ollama':
+        CodexPreference.query.filter_by(user_id=current_user.id).delete()
+        flash('Local Ollama selected for general questions.')
+    else:
+        abort(400, 'Choose a configured assistant provider.')
+    db.session.commit()
+    return redirect(url_for('settings'), code=303)
+
+
+@app.post('/settings/assistant/codex/test')
+@login_required
+def test_codex_model():
+    if not codex_enabled() or not codex_model():
+        abort(403)
+    try:
+        answer_with_codex('Reply with the single word ready. This is a synthetic connection test.')
+    except ModelUnavailable as error:
+        flash(str(error))
+    else:
+        flash('OpenAI Codex responded to the synthetic connection test.')
+    return redirect(url_for('settings'), code=303)
+
+
+@app.post('/settings/ollama/model')
+@login_required
+def save_ollama_model():
+    model = request.form.get('model', '')
+    if model:
+        try:
+            available = installed_agent_models()
+        except ModelUnavailable as error:
+            flash(str(error))
+            return redirect(url_for('settings'), code=303)
+        if model not in available:
+            flash('Choose an installed local model that supports tool calls.')
+            return redirect(url_for('settings'), code=303)
+        statement = insert(OllamaPreference).values(user_id=current_user.id, model=model)
+        db.session.execute(statement.on_conflict_do_update(index_elements=['user_id'], set_={'model': model}))
+    else:
+        OllamaPreference.query.filter_by(user_id=current_user.id).delete()
+    db.session.commit()
+    flash('Local model preference saved.')
+    return redirect(url_for('settings'), code=303)
+
+
+@app.post('/settings/ollama/test')
+@login_required
+def test_local_model():
+    try:
+        answer_question('Reply with the single word ready. This is a connection test.')
+    except ModelUnavailable as error:
+        flash(str(error) or 'The local model did not respond.')
+    else:
+        flash('Ollama responded to the synthetic connection test.')
+    return redirect(url_for('settings'), code=303)
+
+
+@app.route('/settings/accounts/new', methods=['GET', 'POST'])
+@login_required
+def create_account():
+    if current_user.username != 'ADMIN':
+        abort(403)
+    username = ''
+    error = None
+    status = 200
+    if request.method == 'POST':
+        username = request.form.get('username', '').strip()
+        password = request.form.get('password', '')
+        if not valid_username(username):
+            error = 'Use 3 to 32 letters, numbers, hyphens, or underscores for the username.'
+        elif len(password) < 12 or len(password.encode()) > 72:
+            error = 'Use a password with at least 12 characters and at most 72 bytes.'
+        elif password != request.form.get('confirm_password'):
+            error = 'Enter the same password in both fields.'
+        if error:
+            status = 400
+        elif username.upper() in {'ADMIN', 'USER1'}:
+            error = 'This username is already in use. Choose a different one.'
+            status = 409
+        else:
+            user = User(username=username, password=bcrypt.generate_password_hash(password).decode())
+            root = Path(app.config['RECORD_ROOT']) / f'Health_files_{username}'
+            created = []
+            try:
+                db.session.add(user)
+                db.session.flush()
+                db.session.add(AccountLogin(user_id=user.id, name=username))
+                db.session.flush()
+                root.mkdir(mode=0o700)
+                created.append(root)
+                for name in ('upload', 'summary', 'ocr_files'):
+                    directory = root / name
+                    directory.mkdir(mode=0o700)
+                    created.append(directory)
+                db.session.commit()
+            except (IntegrityError, FileExistsError):
+                error = 'This username is already in use. Choose a different one.'
+                status = 409
+            except (OSError, SQLAlchemyError):
+                app.logger.exception('Could not provision account storage')
+                error = 'The server could not create the account. Try again.'
+                status = 500
+            else:
+                flash(f'Account {username} created. It can now sign in.')
+                return redirect(url_for('create_account'), code=303)
+            finally:
+                if status != 200:
+                    db.session.rollback()
+                    for directory in reversed(created):
+                        try:
+                            directory.rmdir()
+                        except OSError:
+                            app.logger.error('Could not remove an unused account directory')
+
+    return render_template('create_account.html', active='settings', username=username, error=error), status
+
+
+@app.route('/ask', methods=['GET', 'POST'])
+@login_required
+def ask():
+    turns = AssistantTurn.query.filter_by(user_id=current_user.id, thread=session['thread'])
+    error = None
+    draft = ''
+    if request.method == 'POST':
+        if request.form.get('action') == 'clear':
+            AssistantSourceVersion.query.filter(AssistantSourceVersion.turn_id.in_(turns.with_entities(AssistantTurn.id))).delete(synchronize_session=False)
+            AssistantSource.query.filter(AssistantSource.turn_id.in_(turns.with_entities(AssistantTurn.id))).delete(synchronize_session=False)
+            AssistantReply.query.filter(AssistantReply.turn_id.in_(turns.with_entities(AssistantTurn.id))).delete(synchronize_session=False)
+            AssistantAttachment.query.filter(AssistantAttachment.turn_id.in_(
+                turns.with_entities(AssistantTurn.id))).delete(synchronize_session=False)
+            AssistantMemory.query.filter_by(user_id=current_user.id, thread=session['thread']).delete()
+            turns.delete()
+            db.session.commit()
+            return redirect(url_for('ask'), code=303)
+        draft = TOPICS.get(request.form.get('topic'), request.form.get('message', '').strip())
+        if 1 <= len(draft) <= 2000:
+            upload = request.files.get('attachment')
+            use_codex = request.form.get('action') == 'codex' and not request.form.get('topic')
+            if use_codex and not codex_enabled():
+                abort(403)
+            attachment = None
+            try:
+                if upload and upload.filename:
+                    if use_codex:
+                        raise ValueError('Send attachments with Ollama.')
+                    attachment = read_attachment(upload, app.config['UPLOAD_SCANNER'], app.config['OCR_COMMAND'])
+            except (ValueError, AnalysisUnavailable) as issue:
+                error = str(issue)
+            except (ScannerUnavailable, OSError):
+                error = 'The server could not scan or read the attachment. Try again.'
+            else:
+                sources = []
+                memory = None
+                try:
+                    response, sources, memory = answer_for_account(
+                        draft, turns, use_codex=use_codex, attachment=attachment)
+                except ModelUnavailable as issue:
+                    response = None
+                    flash(f'Your question was saved. {str(issue) or "The assistant is unavailable."}')
+                turn = AssistantTurn(user_id=current_user.id, thread=session['thread'], message=draft)
+                db.session.add(turn)
+                db.session.flush()
+                if attachment:
+                    name, chunks, image = attachment
+                    db.session.add(AssistantAttachment(turn_id=turn.id, name=name, chunks=chunks, image=image))
+                if response:
+                    db.session.add(AssistantReply(turn_id=turn.id, response=response))
+                    db.session.add_all(AssistantSource(turn_id=turn.id, position=position, filename=filename, page=page)
+                                       for position, (filename, page, _) in enumerate(sources))
+                    db.session.add_all(AssistantSourceVersion(turn_id=turn.id, position=position, version=version)
+                                       for position, (_, _, version) in enumerate(sources) if version is not None)
+                if memory:
+                    through_id, summary = memory
+                    statement = insert(AssistantMemory).values(user_id=current_user.id, thread=session['thread'],
+                                                               through_id=through_id, summary=summary)
+                    db.session.execute(statement.on_conflict_do_update(
+                        index_elements=['user_id', 'thread'], set_={'through_id': through_id, 'summary': summary},
+                        where=AssistantMemory.through_id < through_id))
+                db.session.commit()
+                return redirect(url_for('ask'), code=303)
+        else:
+            error = 'Enter a question of up to 2,000 characters.'
+    recent = turns.order_by(AssistantTurn.id.desc()).limit(20).all()[::-1]
+    turn_ids = [turn.id for turn in recent]
+    replies = {reply.turn_id: reply.response for reply in AssistantReply.query.filter(
+        AssistantReply.turn_id.in_(turn_ids)
+    )}
+    citations = {}
+    for source in AssistantSource.query.filter(AssistantSource.turn_id.in_(turn_ids)).order_by(AssistantSource.position):
+        citations.setdefault(source.turn_id, []).append(source)
+    versions = {(row.turn_id, row.position): row.version for row in AssistantSourceVersion.query.filter(
+        AssistantSourceVersion.turn_id.in_(turn_ids))}
+    attachments = dict(db.session.query(AssistantAttachment.turn_id, AssistantAttachment.name).filter(
+        AssistantAttachment.turn_id.in_(turn_ids)).all())
+    return render_template('ask.html', active='ask', turns=recent, replies=replies,
+                           citations=citations, versions=versions, draft=draft, error=error, attachments=attachments,
+                           codex_model=codex_model() if codex_enabled() else None,
+                           immunization_turns={turn.id for turn in recent if immunization_question(turn.message)},
+                           immunization_enabled=immunization_enabled()), 400 if error else 200
+
+
+def account_health_reads(calls, access=None):
+    grant = make_grant(app.secret_key, user_id=current_user.id, revision=password_revision(current_user),
+                       agent=access.agent if access else None, activation=access.revision if access else None)
+    return health_reads(grant, instance=app.instance_path, record_root=app.config['RECORD_ROOT'], calls=calls)
+
+
+def answer_for_account(question, turns, *, use_codex=False, attachment=None):
+    previous = latest_attachment(turns) if not (attachment or use_codex) else None
+    attached_question = bool(attachment or (previous and re.search(ATTACHMENT_REFERENCE, question, re.I)))
+    if not attached_question:
+        result = answer_from_records(question)
+        if result is not None:
+            return (*result, None)
+    if use_codex:
+        return answer_with_codex(question), [], None
+
+    summary, recent, update = conversation_context(turns)
+    context = {}
+    if summary:
+        context['memory'] = summary
+    if recent:
+        context['recent_turns'] = recent
+    image = None
+    if attachment:
+        name, chunks, image = attachment
+        context['attachment'] = attachment_context(name, chunks, question)
+    elif previous:
+        context['attachment'] = attachment_context(previous.name, previous.chunks, question)
+        if attached_question or (recent and recent[-1].get('attachment') == previous.name):
+            image = previous.image
+    response = answer_question(question, context=context, image=image) if context else answer_question(question)
+    return response, [], update
+
+
+def latest_attachment(turns):
+    return AssistantAttachment.query.filter(
+        AssistantAttachment.turn_id.in_(turns.with_entities(AssistantTurn.id))
+    ).order_by(AssistantAttachment.turn_id.desc()).first()
+
+
+def conversation_context(turns):
+    memory = db.session.get(AssistantMemory, (current_user.id, session['thread']))
+    through_id, summary = (memory.through_id, memory.summary) if memory else (0, '')
+    history = turns.outerjoin(AssistantReply, AssistantReply.turn_id == AssistantTurn.id).outerjoin(
+        AssistantAttachment, AssistantAttachment.turn_id == AssistantTurn.id).with_entities(
+        AssistantTurn.id, AssistantTurn.message, AssistantReply.response, AssistantAttachment.name
+    ).filter(AssistantTurn.id > through_id)
+    recent = history.order_by(AssistantTurn.id.desc()).limit(3).all()[::-1]
+
+    def compact(row):
+        turn = {'question': row.message[:300]}
+        if row.response:
+            turn['reply'] = row.response[:360]
+        if row.name:
+            turn['attachment'] = row.name
+        return turn
+
+    update = None
+    if recent:
+        older = history.filter(AssistantTurn.id < recent[0].id).order_by(AssistantTurn.id).limit(4).all()
+        if len(older) == 4:
+            try:
+                summary = compact_conversation(summary, [compact(row) for row in older])
+            except ModelUnavailable:
+                questions = [row.message[:140] for row in older]
+                summary = '\n'.join(filter(None, [summary[-350:], *questions]))
+            update = (older[-1].id, summary)
+        else:
+            recent = older + recent
+    return summary, [compact(row) for row in recent], update
+
+
+def answer_from_records(question):
+    if immunization_question(question):
+        if not immunization_enabled():
+            return 'Enable the Wellness tracker in Optional modules to see your entries here.', []
+        rows = immunization_entries().filter_by(person='Me').limit(30).all()
+        if not rows:
+            return 'There are no immunizations recorded for you in the Wellness tracker.', []
+        return 'Your recorded immunizations\n\n' + '\n'.join(
+            f'• {row.vaccine} · {row.given.isoformat()}' for row in rows
+        ), []
+    topics = chart_topics(question)
+    if record_question(question) or (not topics and recorded_fact_question(question)):
+        try:
+            result, = account_health_reads([('search_records', {'query': question})])
+        except HealthReadUnavailable:
+            return 'The local record service is unavailable. You can still open and search your files in Records.', []
+        matches = result['passages']
+        if not matches:
+            return ('No matching excerpts in your analyzed records. Open a record and choose Analyze file, '
+                    'then try the document name or a specific term.'), []
+        passages = [f'[{index}] {passage["excerpt"]}' for index, passage in enumerate(matches, start=1)]
+        citations = [(passage['filename'], passage['page'], passage['version']) for passage in matches]
+        if not re.match(r'^\s*(?:please\s+)?(?:search|find|list|show)\b', question, re.IGNORECASE):
+            try:
+                answer = explain_excerpts(question, passages)
+                citations_used = {int(number) for number in re.findall(r'\[(\d{1,2})\]', answer)}
+                if citations_used and citations_used <= set(range(1, len(passages) + 1)):
+                    return answer, citations
+            except ModelUnavailable:
+                pass
+        return 'Matching excerpts from your files\n\n' + '\n\n'.join(passages), citations
+    if topics:
+        try:
+            chart_data, = account_health_reads([('get_chart_section', {'sections': list(topics)})])
+        except HealthReadUnavailable:
+            return 'The local record service is unavailable. You can still open Chartit.', [(None, None, None)]
+        if not chart_data['available']:
+            return 'I could not read a saved Chartit form for this account.', [(None, None, None)]
+        return render_chart_facts(chart_data['sections'], topics), [(None, None, None)]
+
+
+def indexed_excerpts(directory, question, user_id):
+    words = sorted(search_terms(question))[:12]
+    analyses = RecordAnalysis.query.filter_by(user_id=user_id)
+    vector_rows = RecordVectors.query.filter_by(user_id=user_id, model=vector_recipe())
+    semantic = []
+    if words and vector_rows.first():
+        try:
+            query = np.array(embed_texts([question], query=True)[0], dtype='<f4')
+        except ModelUnavailable:
+            pass
+        else:
+            query /= max(np.linalg.norm(query), 1e-12)
+            for vector in vector_rows.yield_per(32):
+                record = find_record(directory, vector.filename)
+                if not record or not vector.matches(record):
+                    continue
+                values = np.frombuffer(vector.vectors, dtype='<f4')
+                if not values.size or values.size % query.size:
+                    continue
+                scores = values.reshape(-1, query.size) @ query
+                semantic.extend((float(score), vector.filename, int(index))
+                                for index, score in enumerate(scores) if score >= .55)
+    ranked = sorted(semantic, reverse=True)[:24]
+    if not words:
+        return []
+    candidates = analyses.filter(db.or_(
+        *(column.icontains(word, autoescape=True) for word in words
+          for column in (RecordAnalysis.chunks, RecordAnalysis.filename, db.cast(RecordAnalysis.tags, db.Text)))
+    )).order_by(RecordAnalysis.modified.desc()).limit(32).all()
+    names = {name for _, name, _ in ranked} - {row.filename for row in candidates}
+    if names:
+        candidates.extend(analyses.filter(RecordAnalysis.filename.in_(names)).all())
+    documents = {}
+    for analysis in candidates:
+        record = find_record(directory, analysis.filename)
+        if analysis.matches(record):
+            documents[record.name] = (replace(record, tags=tuple(analysis.tags)), json.loads(analysis.chunks))
+    ranked_passages = {}
+    ranks = {}
+    for rank, (record, chunk) in enumerate(relevant_excerpts(question, documents.values())):
+        key = record.name, chunk['page']
+        ranked_passages[key] = record, chunk
+        ranks[key] = 1 / (4 + rank)
+    seen = set()
+    for _, name, index in ranked:
+        if name in documents:
+            record, chunks = documents[name]
+            if index < len(chunks):
+                chunk = chunks[index]
+                key = name, chunk['page']
+                if key in seen:
+                    continue
+                ranked_passages.setdefault(key, (record, chunk))
+                ranks[key] = ranks.get(key, 0) + 1 / (5 + len(seen))
+                seen.add(key)
+    return [ranked_passages[key] for key in sorted(ranks, key=ranks.get, reverse=True)[:3]]
+
+
+@app.get('/gradio_user')
+@login_required
+def gradio_user():
+    return redirect(url_for('ask'))
+
+
+def account_directory(key='folderpath', account=None):
+    path = Path((current_user if account is None else account).get_paths()[key])
+    if path.is_symlink():
+        abort(404)
+    return path
+
+
+def account_entry(directory, relative):
+    parts = Path(relative).parts
+    if not parts or any(part.startswith('.') for part in parts):
+        abort(404)
+    candidate = directory / relative
+    if not candidate.resolve().is_relative_to(directory.resolve()) or candidate.is_symlink():
+        abort(404)
+    return candidate
+
+
+@app.get('/folder', defaults={'relative': ''})
+@app.get('/folder/<path:relative>')
+@login_required
+def folder_index(relative):
+    directory = account_directory()
+    path = account_entry(directory, relative) if relative else directory
+    if path.is_file():
+        return send_file(path, as_attachment=True)
+    if not path.is_dir() and relative:
+        abort(404)
+    files = []
+    if path.is_dir():
+        for child in sorted(path.iterdir(), key=lambda entry: (not entry.is_dir(), entry.name.casefold())):
+            if not child.name.startswith('.') and not child.is_symlink():
+                files.append((child.name, (Path(relative) / child.name).as_posix(), child.is_dir()))
+    parent = Path(relative).parent.as_posix() if relative else ''
+    parent = '' if parent == '.' else parent
+    return render_template('folder_index.html', active='records', files=files, folder=path.name if relative else '', parent=parent)
+
+
+@app.get('/<path:filename>')
+@login_required
+def serve_file(filename):
+    path = account_entry(account_directory(), filename)
+    if not path.is_file():
+        abort(404)
+    return send_file(path, as_attachment=True)
+
+
+def note_query():
+    return PersonalNote.query.filter_by(user_id=current_user.id)
+
+
+def ordered_notes(query):
+    return query.outerjoin(PersonalNoteTime).order_by(PersonalNote.date.desc(), PersonalNoteTime.clock.desc(),
+                                                     PersonalNote.id.desc())
+
+
+def append_chart_context(draft):
+    topics = ('history', 'medications')
+    chart, = account_health_reads([('get_chart_section', {'sections': list(topics)})])
+    if not chart['available']:
+        return draft, 'No saved Chartit history or medications were available.'
+    facts = chart['sections']
+    sections = []
+    for topic in topics:
+        if not facts[topic]:
+            continue
+        heading, *entries = render_chart_facts(facts, (topic,)).splitlines()
+        section = heading
+        for entry in entries:
+            if len(section) + len(entry) + 1 > 800:
+                break
+            section += '\n' + entry
+        if section != heading:
+            sections.append(section)
+    if not sections:
+        return draft, 'No Chartit history or medications were available to include in the draft.'
+    return draft + '\n\nFrom Chartit\n\n' + '\n\n'.join(sections), None
+
+
+@app.get('/summary/')
+@login_required
+def dicom_files():
+    search = request.args.get('search', '').strip()[:120]
+    directory = account_directory('summary_dir')
+    if search:
+        analyses = RecordAnalysis.query.filter_by(user_id=current_user.id).filter(
+            db.or_(RecordAnalysis.chunks.icontains(search, autoescape=True),
+                   db.cast(RecordAnalysis.tags, db.Text).icontains(search, autoescape=True))).all()
+    else:
+        analyses = RecordAnalysis.query.filter_by(user_id=current_user.id).all()
+    records = {record.name: record for record in list_records(directory, search)}
+    for analysis in analyses:
+        if (record := records.get(analysis.filename) or find_record(directory, analysis.filename)) and analysis.matches(record):
+            records[record.name] = replace(record, tags=tuple(analysis.tags) or record.tags)
+    records = sorted(records.values(), key=lambda record: (-record.modified, record.name.casefold()))
+    notes = note_query()
+    if search:
+        notes = notes.filter(db.or_(PersonalNote.title.icontains(search, autoescape=True), PersonalNote.body.icontains(search, autoescape=True)))
+    grouped = {kind: defaultdict(list) for kind in RECORD_TYPES}
+    for note in ordered_notes(notes):
+        grouped['Notes'][note.date].append((note, None))
+    for record in records:
+        day = datetime.fromtimestamp(record.modified // 1_000_000_000).date()
+        grouped[record_type(record)][day].append((None, record))
+    groups = [(kind, sorted(days.items(), reverse=True)) for kind, days in grouped.items() if days]
+    return render_template('summary.html', active='records', groups=groups, search=search)
+
+
+@app.post('/summary/index')
+@login_required
+def index_existing_records():
+    count = queue_missing_vectors(current_user.id, account_directory('summary_dir'))
+    flash(f'Queued {count} files for analysis.' if count else 'All supported files are already indexed or queued.')
+    return redirect(url_for('dicom_files'), code=303)
+
+
+def queue_missing_vectors(user_id, directory):
+    records = list_records(directory)
+    existing = {job.filename: job for job in AnalysisJob.query.filter_by(user_id=user_id)}
+    vectors = {row.filename: row for row in RecordVectors.query.filter_by(user_id=user_id).options(
+        db.defer(RecordVectors.vectors))}
+    analyses = {row.filename: row for row in RecordAnalysis.query.filter_by(user_id=user_id).options(
+        db.defer(RecordAnalysis.chunks))}
+    count = 0
+    for record in records:
+        if record.path.suffix.casefold() not in SUPPORTED_TYPES:
+            continue
+        job = existing.get(record.name)
+        if job and (job.modified, job.size) == (record.modified, record.size):
+            vector = vectors.get(record.name)
+            analysis = analyses.get(record.name)
+            has_metadata = analysis and analysis.matches(record) and 'Summary' in document_tags(analysis.tags)[0]
+            if job.state in {'queued', 'running', 'retry'} or (
+                    job.state == 'ready' and vector and vector.matches(record) and has_metadata):
+                continue
+        enqueue_analysis(user_id, record)
+        count += 1
+    db.session.commit()
+    return count
+
+
+@app.cli.command('rebuild-vector-index')
+def rebuild_vector_index():
+    """Queue all existing medical records lacking current embeddings or tags."""
+    db.create_all()
+    queued = sum(queue_missing_vectors(user.id, account_directory('summary_dir', user)) for user in User.query.all())
+    print(f'Queued {queued} medical files for {embedding_model()}.')
+
+
+@app.route('/notes/new', methods=['GET', 'POST'])
+@app.route('/notes/<int:note_id>/edit', methods=['GET', 'POST'])
+@login_required
+def edit_note(note_id=None):
+    note = note_query().filter_by(id=note_id).first_or_404() if note_id is not None else None
+    category = db.session.get(PersonalNoteCategory, note.id) if note else None
+    values = {
+        'title': note.title if note else '', 'body': note.body if note else '',
+        'date': (note.date if note else date.today()).isoformat(),
+        'time': (note.time_entry.clock.strftime('%H:%M') if note.time_entry else '') if note else datetime.now().strftime('%H:%M'),
+        'category': category.category if category else 'general',
+    }
+    initial_category = request.args.get('category')
+    if note is None and initial_category in NOTE_CATEGORIES:
+        values['category'] = initial_category
+    error = preview = None
+    include_chart = request.method == 'GET' or request.form.get('include_chart') == '1'
+    chart_status = None
+    status = 200
+    if request.method == 'POST':
+        values = {name: request.form.get(name, 'general' if name == 'category' else '').strip() for name in values}
+        action = request.form.get('action', 'save')
+        try:
+            record_date = date.fromisoformat(values['date'])
+            record_time = datetime.strptime(values['time'], '%H:%M').time() if values['time'] else None
+            if not 1 <= len(values['title']) <= 120 or not 1 <= len(values['body']) <= 10000 or values['category'] not in NOTE_CATEGORIES:
+                raise ValueError
+        except ValueError:
+            error, status = 'Enter a title, a valid date and time, a category, and a note of up to 10,000 characters.', 400
+        else:
+            if action == 'draft':
+                if len(values['body']) > 3000:
+                    error, status = 'Local drafting accepts up to 3,000 characters. You can save the longer note as written.', 400
+                else:
+                    try:
+                        preview = draft_note(values['title'], values['date'], NOTE_CATEGORIES[values['category']], values['body'])
+                    except ModelUnavailable:
+                        error, status = 'The local model could not draft this note. Your text is still here. Try again or save it as written.', 503
+                    else:
+                        if include_chart:
+                            try:
+                                preview, chart_status = append_chart_context(preview)
+                            except HealthReadUnavailable:
+                                chart_status = 'Chartit is temporarily unavailable. This draft uses your note text.'
+            elif action == 'use-draft':
+                revised = request.form.get('draft', '').strip()
+                if 1 <= len(revised) <= 5000:
+                    values['body'] = revised
+                else:
+                    error, status = 'Enter draft text or keep the original note.', 400
+            elif action == 'save':
+                if note is None:
+                    note = PersonalNote(user_id=current_user.id)
+                    db.session.add(note)
+                note.title, note.body, note.date = values['title'], values['body'], record_date
+                db.session.flush()
+                db.session.merge(PersonalNoteCategory(note_id=note.id, category=values['category']))
+                if record_time is not None:
+                    db.session.merge(PersonalNoteTime(note_id=note.id, clock=record_time))
+                elif note.time_entry:
+                    db.session.delete(note.time_entry)
+                db.session.commit()
+                flash('Note saved.')
+                return redirect(url_for('view_note', note_id=note.id), code=303)
+            else:
+                abort(400)
+    return render_template('note_edit.html', active='records', note=note, values=values, error=error,
+                           preview=preview, include_chart=include_chart, chart_status=chart_status,
+                           categories=NOTE_CATEGORIES, previous=ordered_notes(note_query()).all()), status
+
+
+@app.get('/notes/<int:note_id>')
+@login_required
+def view_note(note_id):
+    note = note_query().filter_by(id=note_id).first_or_404()
+    return render_template('note_view.html', active='records', note=note)
+
+
+@app.get('/summary/<path:filename>')
+@login_required
+def display_file(filename):
+    record = find_record(account_directory('summary_dir'), filename)
+    if not record:
+        abort(404)
+    if (version := request.args.get('version')) and version != record_version(record):
+        abort(409, 'This record changed after it was cited. Find the latest version in Records.')
+    if request.args.get('download'):
+        return send_file(record.path, as_attachment=True, download_name=record.path.name)
+    if request.args.get('preview'):
+        if record.mime is None:
+            abort(404)
+        response = send_file(record.path, mimetype=record.mime)
+        response.headers['Content-Security-Policy'] = "default-src 'none'; sandbox"
+        return response
+    text = None
+    slices = None
+    if record.path.suffix.lower() in {'.txt', '.xml', '.csv', '.json'}:
+        with record.path.open('rb') as file:
+            text = file.read(24_001).decode('utf-8', errors='replace')
+    if record.kind == 'DICOM':
+        try:
+            dataset = pydicom.dcmread(record.path, stop_before_pixels=True)
+            slices = int(dataset.get('NumberOfFrames', 1))
+        except (ValueError, OSError):
+            pass
+    analysis = db.session.get(RecordAnalysis, (current_user.id, record.name))
+    job = db.session.get(AnalysisJob, (current_user.id, record.name))
+    is_analyzed = bool(analysis and analysis.matches(record))
+    return render_template('record_view.html', active='records', record=record, text=text, slices=slices,
+                           can_analyze=record.path.suffix.casefold() in SUPPORTED_TYPES,
+                           tags=analysis.tags if is_analyzed else (), is_analyzed=is_analyzed,
+                           job=job if job and (job.modified, job.size) == (record.modified, record.size) else None)
+
+
+@app.post('/summary/<path:filename>/analyze')
+@login_required
+def analyze_record(filename):
+    directory = account_directory('summary_dir')
+    record = find_record(directory, filename)
+    if not record:
+        abort(404)
+    if record.path.suffix.casefold() not in SUPPORTED_TYPES:
+        abort(422, 'This file type cannot be analyzed.')
+    enqueue_analysis(current_user.id, record)
+    db.session.commit()
+    flash('File queued for analysis.')
+    return redirect(url_for('display_file', filename=filename), code=303)
+
+
+def enqueue_analysis(user_id, record):
+    values = dict(user_id=user_id, filename=record.name, modified=record.modified, size=record.size,
+                  state='queued', attempts=0, available=int(time()), message=None)
+    current = AnalysisJob
+    db.session.execute(insert(current).values(**values).on_conflict_do_update(
+        index_elements=['user_id', 'filename'],
+        set_={key: value for key, value in values.items() if key not in {'user_id', 'filename'}},
+        where=db.or_(current.state != 'running', current.modified != record.modified, current.size != record.size),
+    ))
+
+
+def run_analysis_job():
+    """Claim and process one job. The lease makes a stopped worker safe to restart."""
+    now = int(time())
+    jobs = AnalysisJob.query
+    job = jobs.filter(AnalysisJob.state.in_(('queued', 'retry', 'running')),
+                      AnalysisJob.available <= now).order_by(AnalysisJob.available).first()
+    if job is None:
+        return False
+    user_id, name, modified, size, attempts = job.user_id, job.filename, job.modified, job.size, job.attempts + 1
+    lease = now + 1200
+    target = jobs.filter_by(user_id=user_id, filename=name, modified=modified, size=size)
+    if not target.filter_by(state=job.state, available=job.available).update(
+        {'state': 'running', 'available': lease, 'attempts': attempts}, synchronize_session=False
+    ):
+        db.session.rollback()
+        return True
+    db.session.commit()
+    claimed = target.filter_by(state='running', available=lease, attempts=attempts)
+
+    def finish(state, message=None, delay=0):
+        claimed.update({'state': state, 'message': message, 'available': int(time()) + delay}, synchronize_session=False)
+        db.session.commit()
+
+    owner = db.session.get(User, user_id)
+    if not owner:
+        finish('failed', 'The account is unavailable.')
+        return True
+    try:
+        directory = Path(owner.get_paths()['summary_dir'])
+        record = find_record(directory, name) if not directory.is_symlink() else None
+        if not record or (modified, size) != (record.modified, record.size):
+            finish('failed', 'The original changed or is unavailable. Queue it again if it still exists.')
+            return True
+        if size > MAX_FILE_BYTES:
+            raise AnalysisUnavailable('This file exceeds the local analysis size limit.')
+        saved = db.session.get(RecordAnalysis, (user_id, name))
+        existing_tags = ()
+        if saved and saved.matches(record):
+            chunks = json.loads(saved.chunks)
+            existing_tags = tuple(saved.tags)
+            db.session.rollback()
+        else:
+            db.session.rollback()
+            chunks, keywords = extract_record(record.path, app.config['OCR_COMMAND'])
+            if find_record(directory, name) != record:
+                raise AnalysisUnavailable('The file changed during analysis. Queue it again.')
+            if not claimed.first():
+                return True
+            values = dict(user_id=user_id, filename=name, modified=modified, size=size,
+                          chunks=json.dumps(chunks, ensure_ascii=False), tags=keywords)
+            db.session.execute(insert(RecordAnalysis).values(**values).on_conflict_do_update(
+                index_elements=['user_id', 'filename'],
+                set_={key: values[key] for key in ('modified', 'size', 'chunks', 'tags')},
+            ))
+            db.session.commit()
+    except (AnalysisUnavailable, OSError) as error:
+        finish('failed', str(error) if isinstance(error, AnalysisUnavailable) else 'The record could not be read.')
+        return True
+
+    problems = []
+    if attempts == 1 or 'Summary' not in document_tags(existing_tags)[0]:
+        try:
+            tags = tag_document([chunk['text'][:1000] for chunk in chunks[:4]])
+        except ModelUnavailable:
+            problems.append('document tags')
+        else:
+            if find_record(directory, name) != record:
+                finish('failed', 'The file changed during analysis. Queue it again.')
+                return True
+            if not claimed.first():
+                return True
+            RecordAnalysis.query.filter_by(user_id=user_id, filename=name, modified=modified, size=size).update(
+                {'tags': tags}, synchronize_session=False,
+            )
+            db.session.commit()
+    try:
+        vector = db.session.get(RecordVectors, (user_id, name))
+        needs_vectors = not vector or not vector.matches(record)
+        db.session.rollback()
+        if needs_vectors:
+            embeddings = []
+            for start in range(0, len(chunks), 48):
+                embeddings.extend(embed_texts([chunk['text'] for chunk in chunks[start:start + 48]]))
+            vectors = np.array(embeddings, dtype='<f4')
+            vectors /= np.maximum(np.linalg.norm(vectors, axis=1, keepdims=True), 1e-12)
+            if find_record(directory, name) != record:
+                finish('failed', 'The file changed during analysis. Queue it again.')
+                return True
+            if not claimed.first():
+                db.session.rollback()
+                return True
+            db.session.merge(RecordVectors(user_id=user_id, filename=name, modified=modified, size=size,
+                                           model=vector_recipe(), vectors=vectors.tobytes()))
+            db.session.commit()
+    except ModelUnavailable:
+        problems.append('embeddings')
+    if problems:
+        message = f'Text search is ready. The local model could not generate {" or ".join(problems)}.'
+        finish('retry' if attempts < 3 else 'failed', message, delay=120)
+    else:
+        if find_record(directory, name) != record:
+            finish('failed', 'The file changed during analysis. Queue it again.')
+        else:
+            finish('ready')
+    return True
+
+
+@app.get('/dicom/slice/<path:filename>/<int:slice_index>')
+@login_required
+def serve_dicom_slice(filename, slice_index):
+    from matplotlib.image import imsave
+    from pydicom.pixels import apply_voi_lut
+
+    record = find_record(account_directory('summary_dir'), filename)
+    if not record or record.kind != 'DICOM':
+        abort(404)
+    try:
+        dataset = pydicom.dcmread(record.path)
+        pixels = apply_voi_lut(dataset.pixel_array, dataset)
+        frame_count = int(dataset.get('NumberOfFrames', 1))
+        if slice_index >= frame_count:
+            abort(404)
+        frame = pixels[slice_index] if frame_count > 1 else pixels
+        scaled = np.interp(frame, (frame.min(), frame.max()), (0, 255)).astype(np.uint8)
+        image = io.BytesIO()
+        imsave(image, scaled, cmap='gray', format='png')
+        image.seek(0)
+    except (ValueError, OSError, RuntimeError):
+        abort(422, 'This DICOM image could not be rendered. Download the original to open it in a DICOM viewer.')
+    return send_file(image, mimetype='image/png')
+
+
+@app.route('/upload', methods=['GET', 'POST'])
+@login_required
+def upload_file():
+    error = None
+    status = 400
+    if request.method == 'POST':
+        try:
+            health_file = request.form.get('Type', 'HL_File') == 'HL_File'
+            directory = account_directory('summary_dir' if health_file else 'folderpath')
+            ocr = account_directory('ocr_files') if health_file else None
+            files = [file for field in ('File', 'Directory') for file in request.files.getlist(field) if file.filename]
+            reserved = () if health_file else ('summary', 'ocr_files', 'upload')
+            names = store_uploads(files, directory, app.config['UPLOAD_SCANNER'], ocr, reserved_roots=reserved)
+        except (ValueError, FileExistsError) as exc:
+            error = str(exc)
+        except ScannerUnavailable:
+            error = 'The upload scanner is unavailable. Your file was not saved. Ask your server administrator to check ClamAV.'
+            status = 503
+        except OSError:
+            error = 'The server could not save the file. Ask your server administrator to check available storage and permissions.'
+            status = 503
+        else:
+            flash('File uploaded.' if len(names) == 1 else f'Uploaded {len(names)} files.')
+            if health_file:
+                queue_health_files(current_user.id, directory, names)
+                db.session.commit()
+            if health_file:
+                target = url_for('display_file', filename=names[0]) if len(names) == 1 else url_for('dicom_files')
+            else:
+                target = url_for('folder_index')
+            return redirect(target, code=303)
+    return render_template('upload.html', active='records', error=error), status if error else 200
+
+
+@app.route('/share', methods=['GET', 'POST'])
+@login_required
+def share():
+    directory = account_directory('summary_dir')
+    records = list_records(directory)
+    names = request.form.getlist('files')
+    notes = note_query().order_by(PersonalNote.date.desc()).all()
+    note_ids = request.form.getlist('notes')
+    selected_records = [record for record in records if record.name in names]
+    selected_notes = [note for note in notes if str(note.id) in note_ids]
+    error = None
+    review = False
+    local_download = False
+    if request.method == 'POST':
+        review = bool(selected_records or selected_notes) and len(selected_records) == len(set(names)) and len(selected_notes) == len(set(note_ids))
+        if request.form.get('action') == 'change':
+            review = False
+        elif not review:
+            error = 'Choose records that are still available and review them again.'
+        elif request.form.get('action') in {'create', 'download'}:
+            signature = share_signature(selected_records, selected_notes)
+            password = request.form.get('archive_password', '')
+            local_download = request.form.get('action') == 'download'
+            if not hmac.compare_digest(request.form.get('review', '').encode(), signature.encode()):
+                error = 'A selected record changed. Review the current selection before sharing.'
+            elif not password.strip() or len(password.encode()) > 128:
+                error = 'Enter a ZIP password of up to 128 bytes.'
+            else:
+                try:
+                    return create_share(selected_records, selected_notes, password, local_download=local_download)
+                except ShareUnavailable as issue:
+                    local_download = True
+                    error = str(issue)
+                except ValueError as issue:
+                    error = str(issue)
+                except OSError:
+                    error = 'The archive could not be created. Try again with fewer records.'
+    signature = share_signature(selected_records, selected_notes) if review else None
+    return render_template('share.html', active='records', records=records, notes=notes, selected_records=selected_records,
+                           selected_notes=selected_notes, signature=signature, error=error,
+                           local_download=local_download), 400 if error else 200
+
+
+def share_signature(records, notes):
+    selection = [(record.name, record.size, record.modified) for record in records]
+    selection.extend((note.id, note.title, note.body, note.recorded_at) for note in notes)
+    return hmac.digest(csrf_token().encode(), json.dumps(selection).encode(), 'sha256').hex()
+
+
+def create_share(records, notes, password, *, local_download=False):
+    if sum(record.size for record in records) > 50 * 1024 * 1024:
+        raise ValueError('Choose up to 50 MB of files for one share.')
+    tagged = []
+    for record in records:
+        analysis = db.session.get(RecordAnalysis, (current_user.id, record.name))
+        tagged.append(replace(record, tags=tuple(analysis.tags)) if analysis and analysis.matches(record) else record)
+    directory = Path(tempfile.mkdtemp(prefix='darnahi-share-'))
+    try:
+        archive = directory / ARCHIVE_NAME
+        build_archive(archive, password, tagged, notes)
+        if local_download:
+            stream = archive.open('rb')
+            try:
+                response = send_file(stream, as_attachment=True, download_name=ARCHIVE_NAME,
+                                     mimetype='application/zip')
+                response.content_length = os.fstat(stream.fileno()).st_size
+                return response
+            except BaseException:
+                stream.close()
+                raise
+            finally:
+                shutil.rmtree(directory, ignore_errors=True)
+        link = start_share(directory)
+    except BaseException:
+        shutil.rmtree(directory, ignore_errors=True)
+        raise
+    from base64 import b64encode
+
+    image = io.BytesIO()
+    qrcode.make(link).save(image)
+    return render_template('share_ready.html', active='records', link=link, minutes=SHARE_MINUTES,
+                           qr=b64encode(image.getvalue()).decode())
+
+
+@app.post('/zip_summary')
+@login_required
+def zip_summary():
+    return redirect(url_for('share'), code=303)
+
+
+def update_chart_answers(nodes, form, prefix=''):
+    for index, node in enumerate(nodes):
+        key = f'{prefix}{index}'
+        if children := node.get('items'):
+            update_chart_answers(children, form, f'{key}-')
+            continue
+        kind = node.get('dataType')
+        value = form.get(key)
+        if value is None or kind not in {'ST', 'TX', 'DT', 'CWE'}:
+            continue
+        if kind == 'CWE' and value:
+            answers = chart_choices(node)
+            if answers:
+                if value == 'existing':
+                    continue
+                if not value.isdecimal() or int(value) >= len(answers):
+                    raise ValueError('Choose an available answer.')
+                value = answers[int(value)]
+            elif len(value.strip()) <= 250:
+                value = {'text': value.strip()} if value.strip() else ''
+            else:
+                raise ValueError('Enter an answer of up to 250 characters.')
+        if kind == 'DT' and value:
+            value = date.fromisoformat(value).isoformat()
+        if value:
+            node['value'] = value
+        else:
+            node.pop('value', None)
+            node.pop('valueOther', None)
+
+
+def chart_choices(node):
+    answers = node.get('answers') or []
+    if node.get('questionCode') == 'allergy_name' and not any(
+        choice.get('text', '').strip().casefold() in {'none', 'no known allergies'} for choice in answers
+    ):
+        return [{'text': 'No known allergies'}, *answers]
+    return answers
+
+
+def add_medication_row(nodes, raw_index):
+    if not raw_index.isdecimal() or int(raw_index) >= len(nodes):
+        raise ValueError('Choose a medication section.')
+    index = int(raw_index)
+    node = nodes[index]
+    if node.get('linkId') != '/medications' or node.get('questionCardinality', {}).get('max') != '*':
+        raise ValueError('Choose a medication section.')
+    duplicate = deepcopy(node)
+    pending = [duplicate]
+    while pending:
+        item = pending.pop()
+        for key in ('value', 'valueOther'):
+            item.pop(key, None)
+        pending.extend(item.get('items', []))
+    nodes.insert(index + 1, duplicate)
+
+
+def write_chart(directory, data):
+    directory.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(mode='w', dir=directory, prefix='.chart-', delete=False) as temporary:
+        path = Path(temporary.name)
+        try:
+            json.dump(data, temporary, indent=4)
+            temporary.flush()
+            path.replace(directory / 'chart.json')
+        finally:
+            path.unlink(missing_ok=True)
+
+
+CHART_HISTORY = {
+    'past': 'Past medical history',
+    'surgical': 'Surgical history',
+    'other': 'Other history',
+    'immunization': 'Immunization history',
+}
+ATTACHMENT_TYPES = {'.pdf', '.png', '.jpg', '.jpeg', '.gif', '.webp', '.tif', '.tiff'}
+
+
+def ensure_chart_demographics(nodes, fallback):
+    fields = demographic_fields(nodes)
+    missing = []
+    if 'date of birth' not in fields:
+        node = {'question': 'Date of birth', 'dataType': 'DT'}
+        if fallback:
+            node['value'] = fallback.birth.isoformat()
+        missing.append(node)
+    if 'biological sex' not in fields:
+        choices = [{'text': value} for value in ('Female', 'Male', 'Other')]
+        node = {'question': 'Biological sex', 'dataType': 'CWE', 'answers': choices}
+        if fallback:
+            if value := next((item for item in choices if item['text'].casefold() == fallback.sex), None):
+                node['value'] = value
+        missing.append(node)
+    if missing:
+        nodes.append({'question': 'About me', 'linkId': '/demographics', 'dataType': 'SECTION', 'items': missing})
+
+
+def health_attachments(files, directory, mirror):
+    if any(Path(file.filename).suffix.casefold() not in ATTACHMENT_TYPES for file in files):
+        raise ValueError('Choose a PDF or an image for the attachment.')
+    return store_uploads(files, directory, app.config['UPLOAD_SCANNER'], mirror) if files else []
+
+
+def queue_health_files(user_id, directory, names):
+    for name in names:
+        record = find_record(directory, name)
+        if record and record.path.suffix.casefold() in SUPPORTED_TYPES:
+            enqueue_analysis(user_id, record)
+
+
+@app.route('/chart', methods=['GET', 'POST'])
+@login_required
+def chart():
+    import fcntl
+
+    directory = account_directory('summary_dir')
+    path = account_entry(directory, 'chart.json')
+    editing = request.method == 'POST' or request.args.get('edit') == '1'
+    try:
+        contents = path.read_bytes() if path.is_file() else b''
+        data = json.loads(contents) if contents else {'name': 'Chartit', 'items': []}
+        if not isinstance(data, dict) or not isinstance(data.get('items'), list):
+            raise ValueError
+        ensure_chart_demographics(data['items'], db.session.get(WellnessProfile, current_user.id))
+        history = data.setdefault('darnahiHistory', {})
+        if not isinstance(history, dict):
+            raise ValueError
+        revision = hashlib.sha256(contents).hexdigest()
+    except (OSError, ValueError):
+        return render_template('chart.html', active='home', error='The chart could not be opened. Ask your server administrator to check the file.'), 422
+
+    row = request.form.get('add_medication')
+    error, status = None, 200
+    if request.method == 'POST':
+        published = []
+        mirror = account_directory('ocr_files')
+        try:
+            directory.mkdir(parents=True, exist_ok=True)
+            with (directory / '.chart.lock').open('a') as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                current = path.read_bytes() if path.is_file() else b''
+                if request.form.get('chart_revision') != revision or current != contents:
+                    error, status = 'The chart changed while you were editing. Review the current values and make your changes again.', 409
+                else:
+                    update_chart_answers(data['items'], request.form)
+                    birth = demographic_fields(data['items']).get('date of birth', {}).get('value')
+                    if birth and not date(1900, 1, 1) <= date.fromisoformat(birth) <= date.today():
+                        raise ValueError('Enter a date of birth from 1900 through today.')
+                    if row == 'new' and not any(node.get('linkId') == '/medications' for node in data['items']):
+                        data['items'].append({
+                            'dataType': 'SECTION', 'linkId': '/medications', 'question': 'Medications',
+                            'questionCardinality': {'max': '*'},
+                            'items': [{'dataType': 'ST', 'questionCode': code, 'question': label}
+                                      for code, label in [('med_name', 'Medication'), ('med_strength', 'Strength'),
+                                                          ('med_instructions', 'Instructions'), ('med_resupply', 'Resupply')]],
+                        })
+                    elif row:
+                        add_medication_row(data['items'], row)
+                    for key in CHART_HISTORY:
+                        text = request.form.get(f'history_{key}', '').strip()
+                        if len(text) > 5000:
+                            raise ValueError('Keep each history section under 5,000 characters.')
+                        section = history.setdefault(key, {'text': '', 'attachments': []})
+                        section['text'] = text
+                        files = [file for file in request.files.getlist(f'attachment_{key}') if file.filename]
+                        names = health_attachments(files, directory, mirror)
+                        published.extend(names)
+                        section['attachments'] = list(dict.fromkeys([*section['attachments'], *names]))
+                    write_chart(directory, data)
+        except ScannerUnavailable:
+            error, status = 'The upload scanner is unavailable. Your chart was not saved.', 503
+        except (OSError, ValueError) as issue:
+            error, status = (str(issue) if isinstance(issue, ValueError) else 'The chart could not be saved.'), 400
+        if error:
+            for name in published:
+                for root in (directory, mirror):
+                    (root / name).unlink(missing_ok=True)
+        else:
+            queue_health_files(current_user.id, directory, published)
+            db.session.commit()
+            flash('Medication row added. Enter the details and save the chart.' if row else 'Chart saved.')
+            return redirect(url_for('chart', edit=1, _anchor='chart-medications') if row else url_for('chart'), code=303)
+    return render_template('chart.html', active='home', chart_data=data, chart_revision=revision,
+                           chart_choices=chart_choices, history_labels=CHART_HISTORY, history=history,
+                           editing=editing, error=error), status
+
+
+@app.post('/save-edits')
+@login_required
+def save_edits():
+    data = request.get_json()
+    if not isinstance(data, dict) or not isinstance(data.get('items'), list):
+        return jsonify(status='error', message='Choose a valid chart.'), 400
+    directory = account_directory('summary_dir')
+    write_chart(directory, data)
+    return jsonify(status='success', message='Chart saved.')
+
+
+@app.get('/custom_static/<filename>')
+@login_required
+def custom_static(filename):
+    if filename != 'chart.json':
+        abort(404)
+    path = account_entry(account_directory('summary_dir'), filename)
+    if not path.is_file():
+        abort(404)
+    return send_file(path, mimetype='application/json')
+
+
+@app.get('/connect_nc')
+@login_required
+def connect_nc():
+    return redirect(url_for('settings'))
+
+
+@app.get('/settings/connection-qr')
+@app.get('/connect/qr')
+def connection_qr():
+    image = io.BytesIO()
+    address = connection_address()
+    if address is None:
+        abort(503, 'No LAN address is available. Connect this server to the network.')
+    host = f'[{address}]' if address.version == 6 else str(address)
+    scheme = 'https' if app.config['SESSION_COOKIE_SECURE'] else 'http'
+    qrcode.make(f'{scheme}://{host}:3001{url_for("login")}').save(image)
+    image.seek(0)
+    return send_file(image, mimetype='image/png')
+
+
+def connection_address():
+    def usable(value):
+        try:
+            address = ipaddress.ip_address(value)
+        except ValueError:
+            return None
+        return address if not (address.is_loopback or address.is_unspecified or
+                               address.is_multicast or address.is_link_local) else None
+
+    for setting in ('DARNAHI_LAN_IP', 'DARNAHI_BIND'):
+        if address := usable(os.environ.get(setting, '')):
+            return address
+    peer = usable(request.remote_addr or '')
+    # A UDP connect looks up the outgoing interface without sending a packet.
+    routes = [peer, ipaddress.ip_address('192.0.2.1')]
+    for destination in filter(None, routes):
+        family = socket.AF_INET6 if destination.version == 6 else socket.AF_INET
+        try:
+            with socket.socket(family, socket.SOCK_DGRAM) as route:
+                route.connect((str(destination), 9))
+                if address := usable(route.getsockname()[0]):
+                    return address
+        except OSError:
+            continue
+    return None
+
+
+@app.route('/register', methods=['GET', 'POST'])
+@login_required
+def register():
+    error = None
+    username = current_user.login_name
+    if request.method == 'POST':
+        current = request.form.get('current_password', '')
+        new = request.form.get('password', '')
+        username = request.form.get('username', username).strip()
+        if not 0 < len(current.encode()) <= 72 or not bcrypt.check_password_hash(current_user.password, current):
+            error = 'Enter your current password.'
+        elif username != current_user.login_name and not valid_username(username):
+            error = 'Use 3 to 32 letters, numbers, hyphens, or underscores for the username.'
+        elif new and (len(new) < 12 or len(new.encode()) > 72):
+            error = 'Use at least 12 characters and at most 72 bytes.'
+        elif not new and username == current_user.login_name:
+            error = 'Enter a new username or password.'
+        else:
+            owner = User.query.filter_by(username=username).first()
+            reserved = username.upper() in {'ADMIN', 'USER1'} and username != current_user.username
+            if reserved or (owner and owner.id != current_user.id):
+                error = 'This username is already in use.'
+            else:
+                if username != current_user.login_name:
+                    db.session.merge(AccountLogin(user_id=current_user.id, name=username,
+                                                  revision=secrets.token_urlsafe(24)))
+                if new:
+                    current_user.password = bcrypt.generate_password_hash(new).decode()
+                try:
+                    db.session.commit()
+                except IntegrityError:
+                    db.session.rollback()
+                    error = 'This username is already in use.'
+                else:
+                    logout_user()
+                    session.clear()
+                    flash('Account updated. Sign in again.')
+                    return redirect(url_for('login'), code=303)
+    return render_template('register.html', active='settings', error=error, username=username), 400 if error else 200
+
+
+@app.get('/pabv')
+@login_required
+def pabv():
+    return render_template('pabv.html', active='home')
+
+
+MODULES = {
+    'Immunization_Tracker': ('Wellness tracker', 'Track immunizations, preventive care, and reports.'),
+    'Weight_Tracker': ('Measurement tracker', 'Log weight, glucose, or blood pressure.'),
+    'Ibs_Module': ('IBS tracker', 'Keep track of meals, symptoms, and patterns.'),
+    'Anxiety_Module': ('Anxiety resources', 'Browse information and coping exercises.'),
+    'Strep_Module': ('Strep throat resources', 'Browse information on strep throat.'),
+}
+
+
+IMMUNIZATION = 'Immunization_Tracker'
+
+
+def immunization_enabled():
+    return db.session.get(EnabledModule, (current_user.id, IMMUNIZATION)) is not None
+
+
+def immunization_entries(user_id=None, *, include_wellness=False):
+    entries = Immunization.query.filter_by(user_id=current_user.id if user_id is None else user_id)
+    if not include_wellness:
+        entries = entries.filter(~Immunization.detail.has(kind='wellness'))
+    return entries.order_by(Immunization.given.desc(), Immunization.id.desc())
+
+
+def tracker_profile(directory):
+    profile = db.session.get(WellnessProfile, current_user.id)
+    try:
+        path = account_entry(directory, 'chart.json')
+        fields = demographic_fields(json.loads(path.read_bytes())['items'])
+    except (OSError, ValueError, KeyError, TypeError):
+        fields = {}
+    raw_birth = fields.get('date of birth', {}).get('value') if 'date of birth' in fields else (
+        profile.birth.isoformat() if profile else None
+    )
+    try:
+        birth = date.fromisoformat(raw_birth) if raw_birth else None
+    except (TypeError, ValueError):
+        birth = None
+    sex = fields.get('biological sex', {}).get('value') if 'biological sex' in fields else (
+        profile.sex if profile else ''
+    )
+    if isinstance(sex, dict):
+        sex = sex.get('text', '')
+    sex = str(sex or '').strip().casefold()
+    return birth, {'f': 'female', 'm': 'male'}.get(sex, sex)
+
+
+def immunization_question(question):
+    text = question.strip().casefold().rstrip('?.')
+    return bool(re.fullmatch(
+        r'(?:(?:show|list|what are|what were|what is) )?(?:me )?my (?:recorded )?'
+        r'(?:immunizations?|vaccinations?|vaccines?|vaccine history|shots)(?: on record)?|'
+        r'what (?:immunizations?|vaccinations?|vaccines?|shots) (?:have i (?:had|received)|did i get)', text
+    ))
+
+
+@app.route('/modules/immunization', methods=['GET', 'POST'])
+@app.route('/modules/immunization/<int:entry_id>/edit', methods=['GET', 'POST'])
+@app.route('/wellness', methods=['GET', 'POST'])
+@app.route('/wellness/<int:entry_id>/edit', methods=['GET', 'POST'])
+@login_required
+def immunization_tracker(entry_id=None):
+    if not immunization_enabled():
+        if entry_id is not None:
+            abort(404)
+        return redirect(url_for('install', app_name_file=IMMUNIZATION))
+    entries = immunization_entries(include_wellness=True)
+    entry = entries.filter_by(id=entry_id).first_or_404() if entry_id is not None else None
+    directory = account_directory('summary_dir')
+    birth, sex = tracker_profile(directory)
+    recommendations = recommended_items(birth, sex)
+    recommendation = request.args.get('recommendation', '')
+    definition = RECOMMENDATIONS.get(recommendation) if recommendation in {row[0] for row in recommendations} else None
+    values = {'vaccine': entry.vaccine, 'given': entry.given.isoformat(),
+              'note': entry.note, 'attachment': entry.attachment or '', 'kind': entry.kind,
+              'recommendation': (entry.detail.recommendation or '') if entry.detail else ''} if entry else {
+        'vaccine': definition[0] if definition else '', 'given': date.today().isoformat() if definition else '', 'note': '', 'attachment': '',
+        'kind': definition[1] if definition else 'immunization',
+        'recommendation': recommendation if definition else '',
+    }
+    error, status = None, 200
+    if request.method == 'POST':
+        action = request.form.get('action')
+        if action == 'disable' and entry is None:
+            db.session.delete(db.session.get(EnabledModule, (current_user.id, IMMUNIZATION)))
+            db.session.commit()
+            flash('Tracker disabled. Your entries are saved.')
+            return redirect(url_for('home'), code=303)
+        if action in (None, 'save', 'done'):
+            values = {field: request.form.get(field, values[field] if field == 'kind' else '').strip() for field in values}
+            try:
+                try:
+                    given = date.fromisoformat(values['given'])
+                except ValueError:
+                    raise ValueError('Enter a valid date.') from None
+                if (not 1 <= len(values['vaccine']) <= 120 or
+                        len(values['note']) > 2000 or values['kind'] not in {'immunization', 'wellness'}):
+                    raise ValueError('Enter a report or vaccine name. Keep notes under 2,000 characters.')
+                key = values['recommendation']
+                if action == 'done' and (not key or (entry and entry.person != 'Me') or given > date.today()):
+                    raise ValueError('Enter a completion date through today for your recommendation.')
+                if key and (key not in RECOMMENDATIONS or RECOMMENDATIONS[key][1] != values['kind']):
+                    raise ValueError('Choose the entry type that matches the recommendation.')
+                if values['attachment'] and not find_record(directory, values['attachment']):
+                    raise ValueError('Choose a record from your account.')
+                scanned = request.files.get('scan')
+                names = health_attachments([scanned] if scanned and scanned.filename else [], directory, account_directory('ocr_files'))
+            except (ValueError, FileExistsError) as issue:
+                error, status = str(issue), 400
+            except (ScannerUnavailable, OSError):
+                error, status = 'The server could not save the attachment. Check storage and the upload scanner.', 503
+            else:
+                if entry is None:
+                    entry = Immunization(user_id=current_user.id, person='Me')
+                    db.session.add(entry)
+                entry.vaccine, entry.given = values['vaccine'], given
+                entry.note, entry.attachment = values['note'], names[0] if names else values['attachment'] or None
+                db.session.flush()
+                db.session.merge(WellnessEntryDetail(entry_id=entry.id, kind=values['kind'], recommendation=key or None))
+                queue_health_files(current_user.id, directory, names)
+                db.session.commit()
+                flash('Marked done.' if action == 'done' else 'Immunization saved.' if values['kind'] == 'immunization' else 'Wellness report saved.')
+                return redirect(url_for('immunization_tracker'), code=303)
+        else:
+            abort(400)
+    rows = entries.all()
+    tracked = {}
+    by_name = {(definition[0].casefold(), definition[1]): key for key, definition in RECOMMENDATIONS.items()}
+    for item in rows:
+        if item.person != 'Me' or item.given > date.today():
+            continue
+        key = (item.detail.recommendation if item.detail else None) or by_name.get((item.vaccine.casefold(), item.kind))
+        if key:
+            tracked.setdefault(key, item)
+    completed = sum(key in tracked for key, *_ in recommendations)
+    score = completion_score(completed, len(recommendations))
+    attachments = {record.name for record in list_records(directory)}
+    return render_template('immunization.html', active='home', entries=rows, entry=entry, values=values,
+                           attachments=attachments, error=error, birth=birth, sex=sex,
+                           recommendations=recommendations, tracked=tracked, score=score, completed=completed), status
+
+
+@app.get('/specialties')
+@login_required
+def specialty_catalog():
+    packages = []
+    for agent in SCOPES:
+        try:
+            packages.append(bundled_package(agent)[0])
+        except (OSError, ValueError):
+            continue
+    active = {entry.agent: entry.version for entry in SpecialtyAccess.query.filter_by(user_id=current_user.id)}
+    return render_template('specialties.html', active='ask', packages=packages, enabled=active)
+
+
+@app.get('/specialties/<agent>/package')
+@login_required
+def download_specialty(agent):
+    package, data = specialty_package(agent)
+    return send_file(io.BytesIO(data), as_attachment=True, download_name=f'{agent}-v{package.version}.json',
+                     mimetype='application/json')
+
+
+def specialty_package(agent):
+    try:
+        return bundled_package(agent)
+    except (ValueError, OSError):
+        abort(404)
+
+
+@app.route('/specialties/<agent>', methods=['GET', 'POST'])
+@login_required
+def specialty_agent(agent):
+    package, _ = specialty_package(agent)
+    access = db.session.get(SpecialtyAccess, (current_user.id, agent))
+    enabled = bool(access and access.version == package.version)
+    context = summary = error = None
+    status = 200
+    if request.method == 'POST':
+        action = request.form.get('action')
+        if action == 'enable':
+            statement = insert(SpecialtyAccess).values(user_id=current_user.id, agent=agent,
+                                                       version=package.version, revision=secrets.token_urlsafe(24))
+            db.session.execute(statement.on_conflict_do_update(
+                index_elements=['user_id', 'agent'], set_={'version': statement.excluded.version,
+                                                          'revision': statement.excluded.revision}))
+            db.session.commit()
+            return redirect(url_for('specialty_agent', agent=agent), code=303)
+        if action == 'disable':
+            if access:
+                db.session.delete(access)
+                db.session.commit()
+            return redirect(url_for('specialty_agent', agent=agent), code=303)
+        if not enabled or action not in {'review', 'summarize'}:
+            abort(403)
+        try:
+            context, = account_health_reads([('get_health_context', {'field': package.field})], access)
+        except HealthReadUnavailable:
+            error, status = 'The local record service could not read the approved information. Try again.', 503
+        else:
+            if action == 'summarize' and context['entries']:
+                entries = [{key: entry[key] for key in ('date', 'title', 'excerpt')} for entry in context['entries']]
+                try:
+                    summary = summarize_specialty(package.purpose, entries)
+                except ModelUnavailable:
+                    error = 'The local model could not write a summary. Your original entries are shown below.'
+    return render_template('specialty_agent.html', active='ask', package=package, enabled=enabled,
+                           context=context, summary=summary, error=error), status
+
+
+@app.get('/pi')
+@login_required
+def pi():
+    return render_template('module_catalog.html', active='home', modules=MODULES,
+                           immunization_enabled=immunization_enabled())
+
+
+@app.get('/install_module/<path:filename>')
+@login_required
+def serve_install_module(filename):
+    from flask import send_from_directory
+
+    path = Path(filename)
+    if len(path.parts) != 2 or path.parts[0] not in MODULES or path.name not in {'Info.js', 'pic1.png', 'pic2.png'}:
+        abort(404)
+    return send_from_directory(BASE_DIR / 'install_module', filename)
+
+
+@app.get('/install')
+@login_required
+def install():
+    module = request.args.get('app_name_file', '')
+    if module not in MODULES:
+        abort(404)
+    name, description = MODULES[module]
+    return render_template('install.html', active='home', module=module, name=name, description=description,
+                           native=module == IMMUNIZATION, enabled=module == IMMUNIZATION and immunization_enabled(),
+                           legacy_available=legacy_modules_available())
+
+
+def legacy_modules_available():
+    return os.environ.get('DARNAHI_CONTAINER') != '1' and shutil.which('docker') is not None and os.uname().sysname == 'Linux'
+
+
+@app.post('/execute_script')
+@login_required
+def execute_script():
+    from sys import executable
+
+    module = request.form.get('module', '')
+    if module not in MODULES:
+        abort(404)
+    if module == IMMUNIZATION:
+        db.session.execute(insert(EnabledModule).values(user_id=current_user.id, module=module).on_conflict_do_nothing())
+        db.session.commit()
+        flash('Wellness tracker enabled. You can also open it from Home.')
+        return redirect(url_for('immunization_tracker'), code=303)
+    if current_user.username != 'ADMIN':
+        abort(403)
+    if not legacy_modules_available():
+        flash('This module requires Docker on a native Linux installation.')
+        return redirect(url_for('install', app_name_file=module), code=303)
+    command = [executable, str(BASE_DIR / 'install_module' / module / f'{module}.py')]
+    try:
+        result = subprocess.run(command, cwd=BASE_DIR, env={**os.environ, 'URL': request.url_root.rstrip('/')},
+                                stdin=subprocess.DEVNULL, capture_output=True, timeout=120)
+    except (OSError, subprocess.TimeoutExpired):
+        result = None
+    if result and result.returncode == 0:
+        flash('Installation finished.')
+    else:
+        flash('Installation could not finish. Check the module’s server requirements.')
+    return redirect(url_for('install', app_name_file=module), code=303)
+
+
+@app.errorhandler(400)
+@app.errorhandler(403)
+@app.errorhandler(404)
+@app.errorhandler(409)
+@app.errorhandler(413)
+@app.errorhandler(422)
+def page_error(error):
+    help_text = {
+        403: 'You do not have access to this page.',
+        404: 'This page or record could not be found.',
+        413: 'Keep each file under 25 MB and the full upload under 128 MB.',
+    }
+    return render_template('page_error.html', message=help_text.get(error.code, error.description)), error.code
+
+
+if __name__ == '__main__':
+    with app.app_context():
+        db.create_all()
+    app.run(os.environ.get('DARNAHI_BIND', '0.0.0.0'), port=3001)

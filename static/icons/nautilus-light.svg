@@ -1,0 +1,111 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" role="img" aria-labelledby="icon-title icon-description">
+  <title id="icon-title">Nautilus · Light theme</title>
+  <desc id="icon-description">An iridescent chambered nautilus on a softly raised rounded tile, with a light background. Fully editable vector artwork.</desc>
+  <defs>
+    <linearGradient id="canvas-gradient" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#EAF0F3"/>
+      <stop offset="1" stop-color="#E0E7EC"/>
+    </linearGradient>
+    <linearGradient id="tile-gradient" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#F1F5F7"/>
+      <stop offset="0.54" stop-color="#E7EDF1"/>
+      <stop offset="1" stop-color="#DBE4E9"/>
+    </linearGradient>
+    <linearGradient id="tile-rim" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.94"/>
+      <stop offset="0.45" stop-color="#EEF4F7" stop-opacity="0.26"/>
+      <stop offset="1" stop-color="#BAC8D1" stop-opacity="0.25"/>
+    </linearGradient>
+    <filter id="tile-relief" x="-30%" y="-30%" width="160%" height="165%" color-interpolation-filters="sRGB">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="12" result="lower-blur"/>
+      <feOffset in="lower-blur" dx="11" dy="15" result="lower-offset"/>
+      <feFlood flood-color="#94A3B0" flood-opacity="0.62"/>
+      <feComposite in2="lower-offset" operator="in" result="lower-shadow"/>
+      <feGaussianBlur in="SourceAlpha" stdDeviation="8" result="upper-blur"/>
+      <feOffset in="upper-blur" dx="-9" dy="-10" result="upper-offset"/>
+      <feFlood flood-color="#FFFFFF" flood-opacity="0.94"/>
+      <feComposite in2="upper-offset" operator="in" result="upper-highlight"/>
+      <feMerge><feMergeNode in="lower-shadow"/><feMergeNode in="upper-highlight"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+    <filter id="mark-relief" x="-20%" y="-20%" width="140%" height="145%" color-interpolation-filters="sRGB">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="3" result="mark-blur"/>
+      <feOffset in="mark-blur" dx="1" dy="3" result="mark-offset"/>
+      <feFlood flood-color="#54778D" flood-opacity="0.16"/>
+      <feComposite in2="mark-offset" operator="in" result="mark-shadow"/>
+      <feMerge><feMergeNode in="mark-shadow"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+    <filter id="rim-softness" x="-5%" y="-5%" width="110%" height="110%" color-interpolation-filters="sRGB">
+      <feGaussianBlur stdDeviation="0.55"/>
+    </filter>
+    <linearGradient xmlns="http://www.w3.org/2000/svg" id="shell-body" x1="401" y1="240" x2="482" y2="642" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#62E8E6" />
+      <stop offset=".28" stop-color="#06C6E7" />
+      <stop offset=".59" stop-color="#247DF0" />
+      <stop offset="1" stop-color="#B57AF0" />
+    </linearGradient>
+    <radialGradient xmlns="http://www.w3.org/2000/svg" id="shell-peach" cx="306" cy="288" r="175" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFE1C9" />
+      <stop offset=".42" stop-color="#FFDCBF" stop-opacity=".95" />
+      <stop offset=".79" stop-color="#FFDFCA" stop-opacity=".38" />
+      <stop offset="1" stop-color="#FFF2E0" stop-opacity="0" />
+    </radialGradient>
+    <radialGradient xmlns="http://www.w3.org/2000/svg" id="shell-aqua" cx="376" cy="476" r="163" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#03D9EB" stop-opacity=".94" />
+      <stop offset=".48" stop-color="#0BCFEE" stop-opacity=".66" />
+      <stop offset="1" stop-color="#29D3E8" stop-opacity="0" />
+    </radialGradient>
+    <radialGradient xmlns="http://www.w3.org/2000/svg" id="shell-core" cx="455" cy="477" r="64" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#BDFFF8" stop-opacity=".7" />
+      <stop offset=".36" stop-color="#21DBED" stop-opacity=".25" />
+      <stop offset="1" stop-color="#31CBED" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient xmlns="http://www.w3.org/2000/svg" id="shell-rim" x1="309" y1="260" x2="552" y2="635" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFFFFF" />
+      <stop offset=".4" stop-color="#B9FFFF" />
+      <stop offset=".71" stop-color="#A9D5FF" />
+      <stop offset="1" stop-color="#EBD2FF" />
+    </linearGradient>
+    <linearGradient xmlns="http://www.w3.org/2000/svg" id="shell-ribs" x1="324" y1="267" x2="553" y2="620" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFF7EF" />
+      <stop offset=".38" stop-color="#AAFFF6" />
+      <stop offset=".7" stop-color="#A4D9FF" />
+      <stop offset="1" stop-color="#E8CAFF" />
+    </linearGradient>
+    <path xmlns="http://www.w3.org/2000/svg" id="shell-outline" d="M 232,451 C 220,441 230,397 248,363 C 286,289 358,238 433,240 C 494,236 549,263 591,309 C 633,355 655,406 656,459 C 659,548 599,618 520,635 C 436,653 369,609 347,553 C 335,522 337,493 347,471 C 330,454 311,449 287,451 C 264,453 244,462 232,451 Z" />
+    <clipPath xmlns="http://www.w3.org/2000/svg" id="shell-clip"><use href="#shell-outline" /></clipPath>
+  
+  </defs>
+  <rect id="background" width="512" height="512" fill="url(#canvas-gradient)"/>
+  <g id="raised-tile">
+    <rect x="73" y="73" width="366" height="366" rx="94" fill="url(#tile-gradient)" filter="url(#tile-relief)"/>
+    <rect x="73.75" y="73.75" width="364.5" height="364.5" rx="93.25" fill="none" stroke="url(#tile-rim)" stroke-width="1.5" filter="url(#rim-softness)"/>
+  </g>
+  <g id="shell-artwork" transform="" filter="url(#mark-relief)"><g xmlns="http://www.w3.org/2000/svg" id="nautilus-mark" transform="scale(0.5772266065)">
+    <use href="#shell-outline" fill="url(#shell-body)" />
+    <g clip-path="url(#shell-clip)">
+      <path d="M210 230H680V660H210Z" fill="url(#shell-peach)" />
+      <path d="M210 230H680V660H210Z" fill="url(#shell-aqua)" />
+      <path d="M210 230H680V660H210Z" fill="url(#shell-core)" />
+      <g id="chamber-ribs" fill="none" stroke="url(#shell-ribs)" stroke-width="5.8" stroke-linecap="round" stroke-linejoin="round" opacity=".9">
+        <path d="M 272,307 C 332,302 381,329 404,378 C 415,398 416,409 405,415" />
+        <path d="M 386,236 C 439,262 467,319 457,377 C 454,399 453,412 435,411" />
+        <path d="M 517,245 C 543,298 534,357 502,402 C 489,422 479,426 469,421" />
+        <path d="M 607,309 C 623,362 596,415 534,442 C 511,452 503,454 504,466" />
+        <path d="M 660,414 C 668,456 615,492 555,491 C 529,492 511,486 501,482" />
+        <path d="M 657,533 C 625,570 563,566 515,531 C 496,517 491,507 480,512" />
+        <path d="M 590,624 C 549,640 506,608 481,559 C 470,539 472,523 462,518" />
+        <path d="M 498,651 C 461,637 423,607 429,562 C 432,540 442,522 443,515" />
+        <path d="M 414,639 C 391,597 407,549 434,509" />
+        <path d="M 354,591 C 364,545 397,516 430,500" />
+        <path d="M 331,515 C 364,486 394,471 424,482" />
+        <path data-small="hide" d="M 340,482 C 363,445 404,437 426,473" opacity=".55" />
+        <path d="M 379,430 C 338,390 270,387 220,447" />
+      </g>
+      <path id="shell-coil-shadow" data-small="hide" d="M 347,471 C 360,435 394,411 429,410 C 466,408 493,431 502,458 C 513,487 493,512 468,518 C 446,524 425,509 424,488 C 422,470 435,458 449,459 C 461,459 469,470 464,479 C 460,487 452,487 449,482" fill="none" stroke="#397ED3" stroke-opacity=".18" stroke-width="9" stroke-linecap="round" transform="translate(0 2)" />
+      <path id="shell-coil" d="M 347,471 C 360,435 394,411 429,410 C 466,408 493,431 502,458 C 513,487 493,512 468,518 C 446,524 425,509 424,488 C 422,470 435,458 449,459 C 461,459 469,470 464,479 C 460,487 452,487 449,482" fill="none" stroke="url(#shell-rim)" stroke-width="6.8" stroke-linecap="round" stroke-linejoin="round" />
+    </g>
+    <use href="#shell-outline" fill="none" stroke="url(#shell-rim)" stroke-width="5" stroke-linejoin="round" opacity=".86" />
+  </g>
+</g>
+</svg>

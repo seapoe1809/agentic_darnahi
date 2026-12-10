@@ -1,0 +1,20 @@
+{% extends 'base.html' %}
+{% block title %}Sign in · Darnahi{% endblock %}
+{% block body_class %}welcome-login{% endblock %}
+{% block main %}
+<section class="panel sign-in-card" aria-labelledby="sign-in-heading">
+  <div class="welcome-art" aria-hidden="true">{{ brand.mark('welcome-mark', 512) }}</div>
+  <h1 id="sign-in-heading">Sign in</h1>
+  <p>Use your home health server account.</p>
+  <form class="stack" method="post">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <label>Username <input name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required maxlength="80"></label>
+    <label>Password <input type="password" name="password" autocomplete="current-password" required></label>
+    <button class="primary" type="submit">Sign in</button>
+  </form>
+  <section class="connect-device stack" aria-labelledby="login-connect-title">
+    <h2 id="login-connect-title">Connect another device</h2>
+    <img class="qr" alt="QR code for Darnahi sign-in" width="132" height="132" src="{{ url_for('connection_qr') }}">
+  </section>
+</section>
+{% endblock %}

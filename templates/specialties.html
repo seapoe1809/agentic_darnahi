@@ -1,0 +1,15 @@
+{% extends 'base.html' %}
+{% block title %}Specialty agents · Darnahi{% endblock %}
+{% block main %}
+<a class="text-link" href="{{ url_for('ask') }}">← Ask</a>
+<h1>Specialty agents</h1>
+<p>Choose a local agent to organize a specific part of your health records.</p>
+<ul class="record-list">
+  {% for package in packages %}
+  <li><a class="record" href="{{ url_for('specialty_agent', agent=package.id) }}">
+    <strong>{{ package.name }}</strong><span>{{ package.purpose }}</span>
+    {% if enabled.get(package.id) == package.version %}<span>Enabled</span>{% endif %}
+  </a></li>
+  {% else %}<li class="panel">No verified specialty agents are available.</li>{% endfor %}
+</ul>
+{% endblock %}

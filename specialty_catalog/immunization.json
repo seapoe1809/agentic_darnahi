@@ -1,0 +1,13 @@
+{
+  "manifest": {
+    "id": "immunization",
+    "version": 1,
+    "context_schema": 1,
+    "field": "immunizations",
+    "name": "Immunization",
+    "purpose": "Organize your recorded vaccines before a visit.",
+    "access": "Vaccine names and dates from tracker entries marked Me.",
+    "next_step": "Ask your clinician to reconcile this list with your official immunization record."
+  },
+  "signature": "9YOV5ex9KTRAK8ZZRq9b+ohc0Id0BvxkWhIyLUvtTlEIDz0Ba0rz5RfD/Rf9IhkqqxdH4662KFSizIOeTaZiDg=="
+}

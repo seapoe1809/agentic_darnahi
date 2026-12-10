@@ -1,0 +1,13 @@
+{% extends 'base.html' %}
+{% block title %}Account files · Darnahi{% endblock %}
+{% block main %}
+<a class="text-link" href="{{ url_for('folder_index', relative=parent) if folder else url_for('dicom_files') }}">← {{ 'Parent folder' if folder else 'Records' }}</a>
+<h1>{{ folder or 'Account files' }}</h1>
+{% if files %}
+<ul class="record-list">
+  {% for name, path, is_dir in files %}
+  <li><a class="record" href="{{ url_for('folder_index', relative=path) }}"><strong>{{ name }}</strong><span>{{ 'Folder' if is_dir else 'Download' }}</span></a></li>
+  {% endfor %}
+</ul>
+{% else %}<p class="panel">This folder is empty.</p>{% endif %}
+{% endblock %}

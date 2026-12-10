@@ -1,0 +1,19 @@
+{% extends 'base.html' %}
+{% block title %}Add a file · Darnahi{% endblock %}
+{% block main %}
+<a class="text-link" href="{{ url_for('dicom_files') }}">← Records</a>
+<h1>Add a file</h1>
+<p>Choose files or a folder. Each file can be up to 25 MB, with a 128 MB limit per upload. The server scans every file before saving it.</p>
+<form class="panel stack" method="post" enctype="multipart/form-data" data-upload>
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <label>Files <input type="file" name="File" multiple></label>
+  <label>Folder <input type="file" name="Directory" webkitdirectory multiple></label>
+  <label>Save to
+    <select name="Type"><option value="HL_File">Medical files · index and tag supported files</option><option value="Other">Normal files · storage only</option></select>
+  </label>
+  <button class="primary" type="submit">Upload file</button>
+  <button type="button" data-upload-cancel hidden>Cancel upload</button>
+  <progress max="100" aria-label="Upload progress" hidden></progress>
+  <p class="notice" role="status" data-upload-status hidden></p>
+</form>
+{% endblock %}

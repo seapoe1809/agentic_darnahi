@@ -1,0 +1,8 @@
+{% macro mark(image_class, size) -%}
+<picture>
+  {% if not display_theme %}
+  <source srcset="{{ url_for('static', filename='icons/nautilus-dark.svg') }}" media="(prefers-color-scheme: dark)">
+  {% endif %}
+  <img class="{{ image_class }}" src="{{ url_for('static', filename='icons/nautilus-' ~ (display_theme or 'light') ~ '.svg') }}" width="{{ size }}" height="{{ size }}" alt="">
+</picture>
+{%- endmacro %}

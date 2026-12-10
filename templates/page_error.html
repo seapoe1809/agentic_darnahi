@@ -1,0 +1,7 @@
+{% extends 'base.html' %}
+{% block title %}Page unavailable · Darnahi{% endblock %}
+{% block main %}
+<h1>Page unavailable</h1>
+<p>{{ message }}</p>
+<a class="button primary" href="{{ url_for('home') if current_user.is_authenticated else url_for('login') }}">{{ 'Go to Home' if current_user.is_authenticated else 'Sign in' }}</a>
+{% endblock %}

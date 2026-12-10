@@ -1,0 +1,10 @@
+    <div class="assistant-avatar" data-assistant-avatar>
+      <picture>
+        <source data-assistant-motion srcset="{{ url_for('static', filename='icons/fuzzy-blue-nautilus.gif') }}" media="(prefers-reduced-motion: no-preference)">
+        {% if not display_theme %}
+        <source srcset="{{ url_for('static', filename='icons/nautilus-dark.svg') }}" media="(prefers-color-scheme: dark)">
+        {% endif %}
+        <img src="{{ url_for('static', filename='icons/nautilus-' ~ (display_theme or 'light') ~ '.svg') }}" width="56" height="56" alt="">
+      </picture>
+      <button type="button" aria-label="Pause Darnabot animation" hidden><span aria-hidden="true">Ⅱ</span></button>
+    </div>

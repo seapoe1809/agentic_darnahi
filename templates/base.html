@@ -1,0 +1,46 @@
+{% import 'brand.html' as brand with context %}
+<!doctype html>
+<html lang="en"{% if display_theme %} data-theme="{{ display_theme }}"{% endif %}>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <meta name="color-scheme" content="{{ display_theme or 'light dark' }}">
+  {% if display_theme %}
+  <meta name="theme-color" content="{{ '#252a32' if display_theme == 'dark' else '#eff1f5' }}">
+  {% else %}
+  <meta name="theme-color" content="#eff1f5" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#252a32" media="(prefers-color-scheme: dark)">
+  {% endif %}
+  <title>{% block title %}Darnahi{% endblock %}</title>
+  <link rel="icon" href="{{ url_for('static', filename='icons/nautilus-' ~ (display_theme or 'light') ~ '.ico') }}">
+  {% if not display_theme %}
+  <link rel="icon" href="{{ url_for('static', filename='icons/nautilus-dark.ico') }}" media="(prefers-color-scheme: dark)">
+  {% endif %}
+  <link rel="stylesheet" href="{{ url_for('static', filename='mobile.css') }}">
+  <script defer src="{{ url_for('static', filename='mobile.js') }}"></script>
+  {% block head %}{% endblock %}
+</head>
+<body class="{% block body_class %}{% endblock %}">
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="site-header">
+    <div class="frame identity">
+      <a class="brand" href="{{ url_for('home') }}">{{ brand.mark('brand-mark', 40) }}Darnahi</a>
+      {% if current_user.is_authenticated %}<span class="account-name">{{ current_user.login_name }}</span>{% endif %}
+    </div>
+  </header>
+  <main id="main" class="frame page" tabindex="-1">
+    {% for message in get_flashed_messages() %}<p class="notice" role="status">{{ message }}</p>{% endfor %}
+    {% if error %}<p class="notice error" role="alert">{{ error }}</p>{% endif %}
+    {% block main %}{% endblock %}
+  </main>
+  {% if current_user.is_authenticated %}
+  <nav class="dock" aria-label="Main navigation">
+    <div class="frame dock-items">
+      {% for key, label, endpoint in [('home', 'Home', 'home'), ('records', 'Records', 'dicom_files'), ('ask', 'Ask', 'ask'), ('settings', 'Settings', 'settings')] %}
+      <a href="{{ url_for(endpoint) }}" {% if active == key %}aria-current="{{ 'page' if request.endpoint == endpoint else 'location' }}"{% endif %}><span class="nav-symbol symbol-{{ key }}" aria-hidden="true"></span>{{ label }}</a>
+      {% endfor %}
+    </div>
+  </nav>
+  {% endif %}
+</body>
+</html>

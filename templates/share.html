@@ -1,0 +1,34 @@
+{% extends 'base.html' %}
+{% block title %}Share records · Darnahi{% endblock %}
+{% block main %}
+<a class="text-link" href="{{ url_for('dicom_files') }}">← Records</a>
+<h1>{{ 'Review your share' if signature else 'Share records' }}</h1>
+{% if signature %}
+<p>The ZIP includes the selected originals{% if selected_records | selectattr('kind', 'equalto', 'PDF') | list %} and a merged PDF with a linked index{% endif %}. A one-use Gradio link lets your recipient download the encrypted ZIP.</p>
+<form class="stack" method="post">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <input type="hidden" name="review" value="{{ signature }}">
+  <ul class="record-list">
+    {% for record in selected_records %}<li class="record"><input type="hidden" name="files" value="{{ record.name }}"><strong>{{ record.name }}</strong><span>{{ record.kind }} · {{ record.size | filesizeformat }}</span></li>{% endfor %}
+    {% for note in selected_notes %}<li class="record"><input type="hidden" name="notes" value="{{ note.id }}"><strong>{{ note.title }}</strong><span>Personal note</span></li>{% endfor %}
+  </ul>
+  <label>ZIP password <input name="archive_password" type="password" autocomplete="new-password" required maxlength="128"></label>
+  <div class="actions">
+    <button class="primary" name="action" value="create">Create encrypted ZIP</button>
+    {% if local_download %}<button name="action" value="download">Download ZIP on this device</button>{% endif %}
+    <button name="action" value="change" formnovalidate>Change selection</button>
+  </div>
+</form>
+{% elif records or notes %}
+<p>Choose the files or notes you want to include.</p>
+<form class="stack" method="post">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <fieldset class="panel stack">
+    <legend>Choose records</legend>
+    {% for record in records %}<label class="choice"><input type="checkbox" name="files" value="{{ record.name }}" {% if record in selected_records %}checked{% endif %}> {{ record.name }}</label>{% endfor %}
+    {% for note in notes %}<label class="choice"><input type="checkbox" name="notes" value="{{ note.id }}" {% if note in selected_notes %}checked{% endif %}> {{ note.title }} <small>Personal note</small></label>{% endfor %}
+  </fieldset>
+  <button class="primary" name="action" value="review">Review selection</button>
+</form>
+{% else %}<p class="panel">Add a file or write a note before sharing.</p>{% endif %}
+{% endblock %}

@@ -1,0 +1,54 @@
+{% extends 'base.html' %}
+{% block title %}{{ 'Edit note' if note else 'Write a note' }} · Darnahi{% endblock %}
+{% block main %}
+<a class="text-link" href="{{ url_for('view_note', note_id=note.id) if note else url_for('dicom_files') }}">← {{ 'Note' if note else 'Records' }}</a>
+<h1>{{ 'Edit note' if note else 'Write a note' }}</h1>
+<p>Record symptoms, measurements, or questions for your next visit.</p>
+<form class="stack panel" method="post" data-local-work>
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <label>Title <input name="title" required maxlength="120" value="{{ values.title }}"></label>
+  <label>Date <input name="date" type="date" required value="{{ values.date }}"></label>
+  <label>Time <input name="time" type="time" value="{{ values.time }}"></label>
+  <label>Category
+    <select name="category">{% for key, name in categories.items() %}<option value="{{ key }}" {{ 'selected' if values.category == key else '' }}>{{ name }}</option>{% endfor %}</select>
+  </label>
+  <label><span id="note-body-label">Note</span>
+    <textarea name="body" aria-labelledby="note-body-label" required maxlength="10000" rows="6">{{ values.body }}</textarea>
+  </label>
+  <label class="choice"><input name="include_chart" type="checkbox" value="1" {% if include_chart %}checked{% endif %}> Include past medical history and medications from Chartit</label>
+  {% if preview %}
+  <section class="panel stack" aria-labelledby="local-draft-heading">
+    <h2 id="local-draft-heading">Review the local draft</h2>
+    <p>Check the draft against what you entered. You can edit it before using it.</p>
+    {% if chart_status %}<p class="notice" role="status">{{ chart_status }}</p>{% endif %}
+    <label>Local draft <textarea name="draft" maxlength="5000" rows="8">{{ preview }}</textarea></label>
+    <button name="action" value="use-draft">Use draft in note</button>
+  </section>
+  {% endif %}
+  <div class="actions">
+    <button class="primary" type="submit" name="action" value="save">Save note</button>
+    <button type="submit" name="action" value="draft" data-local-progress="Drafting on this server…">Draft with local model</button>
+  </div>
+  <p>MedGemma 2 drafts a SOAP note on this server. Review and edit the draft before saving.</p>
+  <p class="notice" role="status" data-local-status hidden></p>
+</form>
+<section class="section" aria-labelledby="previous-notes-title">
+  <h2 id="previous-notes-title">Previous notes and symptoms</h2>
+  {% if previous %}
+  <table class="note-history" aria-labelledby="previous-notes-title">
+    <thead><tr><th scope="col">Note</th><th scope="col" aria-sort="descending">
+      <button type="button" data-sort-notes aria-label="Sort by date, oldest first">Date <span aria-hidden="true">↑↓</span></button>
+    </th></tr></thead>
+    <tbody>
+      {% for saved in previous %}
+      <tr data-note-date="{{ saved.recorded_at }}" data-note-id="{{ saved.id }}">
+        <td><a class="text-link" href="{{ url_for('view_note', note_id=saved.id) }}">{{ saved.title }}</a></td>
+        <td><time datetime="{{ saved.recorded_at }}">{{ saved.date.isoformat() }}{% if saved.time_entry %}<br>{{ saved.time_entry.clock.strftime('%H:%M') }}{% endif %}</time>
+          {% if not saved.time_entry %}<br><small>Time not recorded</small>{% endif %}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% else %}<p>No previous notes.</p>{% endif %}
+</section>
+{% endblock %}

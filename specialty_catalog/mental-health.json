@@ -1,0 +1,13 @@
+{
+  "manifest": {
+    "id": "mental-health",
+    "version": 1,
+    "context_schema": 1,
+    "field": "mental_health_notes",
+    "name": "Mental health",
+    "purpose": "Review your recent journal entries and prepare for a conversation with your clinician.",
+    "access": "Dates, titles, and excerpts only from notes you label Mental health.",
+    "next_step": "Pick an example you want to discuss and note when you first noticed it."
+  },
+  "signature": "e210YSm8aGDNq1lH3l98f4AoFNk1epPKVF7pzPxLotisaTlOoVOn1HEeoRbZwbxdnZqw1mlgiIBMebF+lrf6Cw=="
+}

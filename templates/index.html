@@ -1,0 +1,43 @@
+{% extends 'base.html' %}
+{% block title %}Home · Darnahi{% endblock %}
+{% block body_class %}welcome-home{% endblock %}
+{% block main %}
+<section class="hero">
+  <div class="welcome-art" aria-hidden="true">{{ brand.mark('welcome-mark', 512) }}</div>
+  <div class="hero-content">
+    <h1>Your health records</h1>
+    <div class="actions home-darnabot">
+      {% include 'darnabot_avatar.html' %}
+      <p>{{ motivation }}</p>
+      <a class="button" href="{{ url_for('ask') }}">Ask</a>
+    </div>
+    <p>Find your documents, keep a symptom log, or share records for your next appointment.</p>
+    <a class="button primary" href="{{ url_for('dicom_files') }}">Open records <span aria-hidden="true">→</span></a>
+  </div>
+</section>
+<section class="section" aria-labelledby="tools-title">
+  <h2 id="tools-title">Health tools</h2>
+  <div class="tool-grid">
+    {% set tools = [
+      ('upload_file', 'Upload a file', 'Add a report, scan, or photo.', '↑', 'aqua'),
+      ('chart', 'Chartit', 'Update your medical history and medications.', '≡', 'violet'),
+      ('edit_note', 'Log a symptom', 'Save a dated personal note.', '+', 'peach'),
+      ('ask', 'Ask Darnabot', 'Ask about your chart or search analyzed documents.', '↗', 'aqua')
+    ] %}
+    {% if immunization_enabled %}{% set tools = tools + [
+      ('immunization_tracker', 'Wellness tracker', 'Log vaccinations and wellness reports.', '✓', 'aqua')
+    ] %}{% endif %}
+    {% set tools = tools + [
+      ('specialty_catalog', 'Specialty agents', 'Review selected records and prepare for a visit.', '✦', 'violet'),
+      ('pi', 'Optional modules', 'Browse tools you can install on your server.', '⋯', 'peach')
+    ] %}
+    {% for endpoint, label, description, icon, color in tools %}
+    <a class="tile" href="{{ url_for(endpoint) }}">
+      <span class="tool-icon {{ color }}" aria-hidden="true">{{ icon }}</span>
+      <span class="tool-copy"><strong>{{ label }}</strong><span>{{ description }}</span></span>
+      <span class="tool-arrow" aria-hidden="true">›</span>
+    </a>
+    {% endfor %}
+  </div>
+</section>
+{% endblock %}

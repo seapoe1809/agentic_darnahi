@@ -1,0 +1,24 @@
+{% extends 'base.html' %}
+{% block title %}Patient portals · Darnahi{% endblock %}
+{% block main %}
+<a class="text-link" href="{{ url_for('pi') }}">← Optional modules</a>
+<h1>Patient portals</h1>
+<p>Choose a provider to open its website.</p>
+<ul class="record-list">
+  <li><a class="record" href="https://www.aetna.com/about-us/login.html" rel="noreferrer">Aetna</a></li>
+  <li><a class="record" href="https://www.athenahealth.com/patient-login" rel="noreferrer">Athena</a></li>
+  <li><a class="record" href="https://open.allscripts.com/patient/Account/Login" rel="noreferrer">AllScripts</a></li>
+  <li><a class="record" href="https://www.bcbs.com/login" rel="noreferrer">Blue Cross/ Shield</a></li>
+  <li><a class="record" href="https://cernerhealth.com/" rel="noreferrer">Cerner</a></li>
+  <li><a class="record" href="https://my.cigna.com/web/public/guest" rel="noreferrer">Cigna</a></li>
+  <li><a class="record" href="https://mychart.minuteclinic.com/MyChartPRD/Authentication/Login?" rel="noreferrer">CVS</a></li>
+  <li><a class="record" href="https://myfhr.careevolution.com/" rel="noreferrer">CareEvolution</a></li>
+  <li><a class="record" href="https://www.mychart.org/LoginSignup" rel="noreferrer">Epic</a></li>
+  <li><a class="record" href="https://mycw39.eclinicalweb.com/region7/jsp/100mp/login_otp.jsp" rel="noreferrer">EClinical Works</a></li>
+  <li><a class="record" href="https://myhealthrecord.com/Portal/SSO" rel="noreferrer">GreenWay Health</a></li>
+  <li><a class="record" href="https://healthy.kaiserpermanente.org/consumer-sign-on#/signon" rel="noreferrer">Kaiser Permanente</a></li>
+  <li><a class="record" href="https://www.medicare.gov/account/login" rel="noreferrer">Medicare</a></li>
+  <li><a class="record" href="https://login.onemedical.com/" rel="noreferrer">One Medical</a></li>
+  <li><a class="record" href="https://www.myhealth.va.gov/mhv-portal-web/user-login" rel="noreferrer">VA Health</a></li>
+</ul>
+{% endblock %}

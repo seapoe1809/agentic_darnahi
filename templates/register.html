@@ -1,0 +1,14 @@
+{% extends 'base.html' %}
+{% block title %}Edit account · Darnahi{% endblock %}
+{% block main %}
+<a class="text-link" href="{{ url_for('settings') }}">← Settings</a>
+<h1>Change username or password</h1>
+<form class="panel stack" method="post">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <label>Username <input name="username" value="{{ username }}" autocomplete="username" autocapitalize="none" maxlength="32" required></label>
+  <label>Current password <input type="password" name="current_password" autocomplete="current-password" required></label>
+  <label>New password <input type="password" name="password" autocomplete="new-password" minlength="12" maxlength="72"></label>
+  <p>Use at least 12 characters for a new password. Leave it blank to keep your current password.</p>
+  <button class="primary" type="submit">Save account changes</button>
+</form>
+{% endblock %}

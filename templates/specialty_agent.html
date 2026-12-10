@@ -1,0 +1,46 @@
+{% extends 'base.html' %}
+{% block title %}{{ package.name }} · Darnahi{% endblock %}
+{% block main %}
+<a class="text-link" href="{{ url_for('specialty_catalog') }}">← Specialty agents</a>
+<h1>{{ package.name }}</h1>
+<p>{{ package.purpose }}</p>
+<section class="panel stack" aria-labelledby="permissions">
+  <h2 id="permissions">What the agent can read</h2>
+  <p>{{ package.access }}</p>
+  <p>Information stays on this server. Package version {{ package.version }}.</p>
+  <form class="actions" method="post" data-local-work>
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    {% if enabled %}
+    <button class="primary" name="action" value="review">Review my entries</button>
+    <button name="action" value="disable">Disable agent</button>
+    {% else %}<button class="primary" name="action" value="enable">Enable agent</button>{% endif %}
+  </form>
+</section>
+{% if context is not none %}
+<section class="section" aria-labelledby="approved-entries">
+  <h2 id="approved-entries">Your entries</h2>
+  {% if context.entries %}
+  {% if summary %}<div class="panel stack"><h3>Local draft for your visit</h3><p class="note-body">{{ summary }}</p><p>Review the draft against the entries below.</p></div>{% endif %}
+  <ul class="record-list">
+    {% for entry in context.entries %}
+    <li class="record"><strong>{{ entry.title }}</strong><span>{{ entry.date }}</span>
+      {% if entry.excerpt %}<p class="note-body">{{ entry.excerpt }}</p>{% endif %}
+      {% if entry.note_id %}<a class="text-link" href="{{ url_for('view_note', note_id=entry.note_id) }}">Open source note</a>{% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+  <p>{{ package.next_step }}</p>
+  <form class="stack" method="post" data-local-work>
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <button name="action" value="summarize" data-local-progress="Summarizing on this server…">Draft a visit summary</button>
+    <p class="notice" role="status" data-local-status hidden></p>
+  </form>
+  {% else %}<p class="panel">There are no entries for this agent yet.</p>{% endif %}
+</section>
+{% endif %}
+<div class="actions section">
+  {% if package.id == 'immunization' %}<a class="text-link" href="{{ url_for('immunization_tracker') }}">Open Wellness tracker</a>
+  {% else %}<a class="text-link" href="{{ url_for('edit_note', category=package.field) }}">Write a note</a>{% endif %}
+  <a class="text-link" href="{{ url_for('download_specialty', agent=package.id) }}">Download signed package</a>
+</div>
+{% endblock %}

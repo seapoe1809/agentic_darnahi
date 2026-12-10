@@ -1,0 +1,93 @@
+{% extends 'base.html' %}
+{% block title %}Settings · Darnahi{% endblock %}
+{% block body_class %}settings-page{% endblock %}
+{% block main %}
+<h1>Settings</h1>
+<section class="panel stack">
+  <h2>Appearance</h2>
+  <form class="actions theme-options" method="post" action="{{ url_for('save_theme') }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <button type="submit" name="theme" value="light" aria-pressed="{{ 'true' if display_theme == 'light' else 'false' }}"><span aria-hidden="true">☀</span>&nbsp; Light mode</button>
+    <button type="submit" name="theme" value="dark" aria-pressed="{{ 'true' if display_theme == 'dark' else 'false' }}"><span aria-hidden="true">☾</span>&nbsp; Dark mode</button>
+    <button type="submit" name="theme" value="system" aria-pressed="{{ 'false' if display_theme else 'true' }}">System</button>
+  </form>
+</section>
+<section class="panel stack">
+  <h2>Account</h2>
+  <p>Signed in as <strong>{{ current_user.login_name }}</strong>.</p>
+  <div class="actions">
+    <a class="button" href="{{ url_for('register') }}">Change username or password</a>
+    {% if current_user.username == 'ADMIN' %}
+      <a class="button primary" href="{{ url_for('create_account') }}">Create account</a>
+    {% endif %}
+    <form method="post" action="{{ url_for('logout') }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <button type="submit">Sign out</button>
+    </form>
+  </div>
+</section>
+<section class="panel stack">
+  <h2>Darnabot provider</h2>
+  <p>OpenAI Codex sends the text of a general question to OpenAI when you choose <strong>Send to OpenAI Codex</strong>. Keep personal details out of questions sent to OpenAI. Chartit, record search, and note drafts run on this server.</p>
+  {% if not codex_model %}<p class="notice">To enable OpenAI Codex, set <code>DARNAHI_CODEX_MODEL</code> and <code>OPENAI_API_KEY</code> in the app server environment.</p>{% endif %}
+  <form class="stack" method="post" action="{{ url_for('save_assistant_provider') }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <label>General question provider
+      <select name="provider">
+        <option value="ollama" {% if not codex_enabled %}selected{% endif %}>Local Ollama</option>
+        {% if codex_model or codex_enabled %}
+        <option value="codex" {% if codex_enabled %}selected{% endif %} {% if not codex_model %}disabled{% endif %}>OpenAI Codex{% if codex_model %} ({{ codex_model }}){% else %} (unavailable){% endif %}</option>
+        {% endif %}
+      </select>
+    </label>
+    <button type="submit">Save provider</button>
+  </form>
+  {% if codex_enabled and codex_model %}
+  <form method="post" action="{{ url_for('test_codex_model') }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <button type="submit">Test OpenAI Codex connection</button>
+  </form>
+  {% endif %}
+</section>
+<section class="panel stack">
+  <h2>Local Ollama</h2>
+  <p>Darnabot and SOAP drafting use MedGemma 2. Medical record search uses EmbeddingGemma 2.</p>
+  <p>Specialty agent model <strong>{{ ollama_current }}</strong></p>
+  <p>Choose an installed model with tool support for specialty agents.</p>
+  {% if ollama_inventory_error %}<p class="notice" role="status">{{ ollama_inventory_error }}</p>{% endif %}
+  <form class="stack" method="post" action="{{ url_for('save_ollama_model') }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <label>Ollama model
+      <select name="model">
+        <option value="" {% if not ollama_saved %}selected{% endif %}>Server default ({{ ollama_default }})</option>
+        {% if ollama_saved and ollama_saved not in ollama_models %}
+        <option value="{{ ollama_saved }}" selected>{{ ollama_saved }} (unavailable)</option>
+        {% endif %}
+        {% for model, size in ollama_models.items() %}
+        <option value="{{ model }}" {% if model == ollama_saved %}selected{% endif %}>{{ model }}{% if size %} ({{ size }}){% endif %}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <button type="submit">Save model preference</button>
+  </form>
+  <form method="post" action="{{ url_for('test_local_model') }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <button type="submit">Test Ollama connection</button>
+  </form>
+</section>
+<section class="panel stack">
+  <h2>Connect another device</h2>
+  <p>Scan this QR code from a device that can reach your home server.</p>
+  <img class="qr" alt="QR code for this server" width="180" height="180" src="{{ url_for('connection_qr') }}">
+</section>
+{% if current_user.username == 'ADMIN' and can_stop_server %}
+<section class="panel stack">
+  <h2>Server</h2>
+  <p>Stopping Darnahi disconnects all devices. Restart it from the host computer.</p>
+  <form method="post" action="{{ url_for('stop_server') }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <button type="submit">Stop server</button>
+  </form>
+</section>
+{% endif %}
+{% endblock %}

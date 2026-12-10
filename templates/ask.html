@@ -1,0 +1,70 @@
+{% extends 'base.html' %}
+{% block title %}Ask · Darnahi{% endblock %}
+{% block main %}
+<div class="actions heading-row">
+  <div class="actions">
+    {% include 'darnabot_avatar.html' %}
+    <h1>Ask Darnabot</h1>
+  </div>
+  <span class="provider">{{ 'OpenAI Codex available' if codex_model else 'Local Ollama' }}</span>
+</div>
+<p>Ask about a result in your uploaded records, look up a Chartit entry, or ask a general question.</p>
+<a class="text-link" href="{{ url_for('specialty_catalog') }}">Specialty agents</a>
+<form method="post" class="actions" aria-label="Chartit shortcuts">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <button name="topic" value="medications">My medications</button>
+  <button name="topic" value="history">My medical history</button>
+  <button name="topic" value="allergies">My allergies</button>
+  <button name="topic" value="overview">Chart summary</button>
+  {% if immunization_enabled %}<button name="message" value="Show my immunizations">My immunizations</button>{% endif %}
+</form>
+{% if turns %}
+<ol class="record-list conversation" aria-label="Your saved questions">
+  {% for turn in turns %}
+  <li class="panel stack">
+    <p class="note-body">{{ turn.message }}</p>
+    {% if turn.id in attachments %}<p>Attachment · {{ attachments[turn.id] }}</p>{% endif %}
+    {% if turn.id in replies %}
+      <p class="note-body"><strong>Darnabot</strong><br>{{ replies[turn.id] }}</p>
+      {% if turn.id in immunization_turns and immunization_enabled %}
+      <a class="button" href="{{ url_for('immunization_tracker') }}">Open wellness tracker</a>
+      {% endif %}
+      {% if turn.id in citations %}
+      <ul class="record-list" aria-label="Sources">
+        {% for source in citations[turn.id] %}
+          {% if source.filename is none %}
+          <li><a class="button" href="{{ url_for('chart') }}">Open Chartit</a></li>
+          {% elif source.page %}
+          <li><a class="button" href="{{ url_for('display_file', filename=source.filename, preview=1, version=versions.get((source.turn_id, source.position)), _anchor='page=' ~ source.page) }}">[{{ loop.index }}] {{ source.filename }}, page {{ source.page }}</a></li>
+          {% else %}
+          <li><a class="button" href="{{ url_for('display_file', filename=source.filename, version=versions.get((source.turn_id, source.position))) }}">[{{ loop.index }}] {{ source.filename }}</a></li>
+          {% endif %}
+        {% endfor %}
+      </ul>
+      {% endif %}
+    {% endif %}
+  </li>
+  {% endfor %}
+</ol>
+<form method="post">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <button name="action" value="clear">Clear conversation</button>
+</form>
+{% else %}<p class="panel">No saved questions in this session.</p>{% endif %}
+<form class="panel stack composer" method="post" enctype="multipart/form-data">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <label>Question <textarea name="message" rows="2" required maxlength="2000">{{ draft }}</textarea></label>
+  <label>Attach a PDF or picture <input type="file" name="attachment" accept=".pdf,.jpg,.jpeg,.png,.webp"></label>
+  <p>Attachments are processed on this server. Clear the conversation to remove its attachments and memory.</p>
+  <p class="notice ask-status" role="status" data-ask-status></p>
+  {% if codex_model %}
+  <p id="codex-sharing">Only send general questions to OpenAI. Use Ollama for questions with personal details.</p>
+  <div class="actions">
+    <button name="action" value="save">Send with Ollama</button>
+    <button class="primary" name="action" value="codex" aria-describedby="codex-sharing">Send to OpenAI Codex</button>
+  </div>
+  {% else %}
+  <button class="primary" name="action" value="save">Send question</button>
+  {% endif %}
+</form>
+{% endblock %}

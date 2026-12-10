@@ -1,0 +1,13 @@
+{
+  "manifest": {
+    "id": "ibs",
+    "version": 1,
+    "context_schema": 1,
+    "field": "ibs_notes",
+    "name": "IBS",
+    "purpose": "Gather your symptom notes in date order for your next visit.",
+    "access": "Dates, titles, and excerpts only from notes you label IBS symptoms.",
+    "next_step": "Bring the dates and details you recorded and ask which patterns are worth tracking."
+  },
+  "signature": "5c1LVYUKjOqFjSuMMR/kMQOE6CFOySnP43x23fljy1P4J5VmOedMl/E1AC8oT9BtWY1gR/eZUP8d+yJm3TJ0Ag=="
+}

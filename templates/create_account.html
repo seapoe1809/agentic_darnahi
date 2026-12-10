@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{% block title %}Create account · Darnahi{% endblock %}
+{% block main %}
+<a href="{{ url_for('settings') }}">Back to settings</a>
+<h1>Create account</h1>
+<p>Each account has its own records. Give the new user their username and password so they can sign in.</p>
+<form class="panel stack" method="post" action="{{ url_for('create_account') }}">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <label for="new-username">Username</label>
+  <input id="new-username" name="username" type="text" value="{{ username }}" autocomplete="off"
+         autocapitalize="none" spellcheck="false" minlength="3" maxlength="32"
+         pattern="[A-Za-z0-9][A-Za-z0-9_\-]{2,31}" aria-describedby="username-help" required>
+  <p id="username-help">Use 3 to 32 letters, numbers, hyphens, or underscores. Capitalization matters.</p>
+  <label for="new-password">Password</label>
+  <input id="new-password" name="password" type="password" autocomplete="new-password"
+         minlength="12" maxlength="72" aria-describedby="password-help" required>
+  <p id="password-help">Use at least 12 characters.</p>
+  <label for="confirm-password">Confirm password</label>
+  <input id="confirm-password" name="confirm_password" type="password" autocomplete="new-password"
+         minlength="12" maxlength="72" required>
+  <button class="primary" type="submit">Create account</button>
+</form>
+{% endblock %}

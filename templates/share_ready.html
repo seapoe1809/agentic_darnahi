@@ -1,0 +1,16 @@
+{% extends 'base.html' %}
+{% block title %}Your encrypted ZIP · Darnahi{% endblock %}
+{% block main %}
+<a class="text-link" href="{{ url_for('dicom_files') }}">← Records</a>
+<h1>Your encrypted ZIP is ready</h1>
+<p>The link expires after one download or {{ minutes }} minutes. Send the ZIP password separately. Your recipient may need an app that opens AES-encrypted ZIP files.</p>
+<section class="panel stack" data-share>
+  <label>Download link <input type="text" readonly value="{{ link }}" data-share-link></label>
+  <div class="actions">
+    <button class="primary" type="button" data-copy-link hidden>Copy link</button>
+    <a class="button" href="{{ link }}" target="_blank" rel="noopener noreferrer">Open download page</a>
+  </div>
+  <img class="qr" alt="QR code for this one-time download" width="180" height="180" src="data:image/png;base64,{{ qr }}">
+  <p class="notice" role="status" data-share-status hidden></p>
+</section>
+{% endblock %}
