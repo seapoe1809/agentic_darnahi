@@ -90,15 +90,6 @@ python3 setupapp.py --verify
 
 On macOS, use `./mac/install.sh --verify`. The harnesses cover chat, document tagging, embeddings, record-backed answers, Chartit context, SOAP drafts, memory, PDFs, and vision. The full end-to-end harness also checks that ClamAV accepts a clean synthetic upload. Docker commands for running the harnesses separately are in the [Docker instructions](docker/README.md).
 
-### Full app check with synthetic records
 
-`harnesses/e2e_check.py` starts a throwaway copy of the app on port 3101 with temporary folders, never your `data/`. It uploads the synthetic records in `harnesses/samples` (lab PDF, scanned PDF, C-CDA XML, FHIR JSON, handwritten phone photos, CSV, text report and DICOM). It then checks analysis, handwriting reading, search, cited answers, allergy and trend insights, notes, Chartit, encrypted sharing, account isolation and the phone layout, and deletes everything it created.
-
-```sh
-.venv/bin/pip install -r requirements-dev.txt   # Playwright, for the phone layout checks
-.venv/bin/python harnesses/e2e_check.py --live-share
-```
-
-`harnesses/cron/run_daily.sh` runs the same check from cron (`0 6 * * *`). It starts the app first if it is off, and keeps reports in `harnesses/reports/` for 14 days.
 
 Source is distributed under [GPL-3.0](LICENSE).
