@@ -29,6 +29,7 @@ import shutil
 import socket
 import subprocess
 import tempfile
+import zipfile
 from collections import defaultdict
 from copy import deepcopy
 from dataclasses import replace
@@ -39,11 +40,13 @@ from time import time
 import numpy as np
 import pydicom
 import qrcode
+from flask import Request as FlaskRequest
 from flask import (
     Flask, abort, flash, jsonify, make_response, redirect, render_template, request,
     send_file, session, url_for,
 )
 from flask_bcrypt import Bcrypt
+from werkzeug.utils import secure_filename
 from flask_login import LoginManager, UserMixin, current_user, login_required, login_user, logout_user
 from flask_sqlalchemy import SQLAlchemy
 from sqlalchemy import func
@@ -55,8 +58,10 @@ from chart_intelligence import TOPICS, chart_topics, demographic_fields, render_
 from health_mcp import HealthReadUnavailable, health_reads, make_grant, record_version
 from local_assistant import ModelUnavailable, answer_question, draft_note, explain_excerpts, summarize_specialty, tag_document
 from local_assistant import transcribe_image, plan_exercise, explain_glycemic, check_fodmap, gad7_support, reframe_thought
-from local_assistant import strep_support, strep_question
+from local_assistant import strep_support, strep_question, apple_health_summary, fitbit_summary
 import anxiety
+import applehealth
+import fitbit
 import strep
 import ibs
 import measurements
@@ -75,7 +80,21 @@ from specialties import NOTE_CATEGORIES, SCOPES, bundled_package
 from wellness import RECOMMENDATIONS, completion_score, recommended_items
 
 BASE_DIR = Path(__file__).resolve().parent
+
+
+class DarnahiRequest(FlaskRequest):
+    """Large Apple Health uploads spool to the instance folder (the /data volume in Docker), not /tmp."""
+
+    def _get_file_stream(self, total_content_length, content_type, filename=None, content_length=None):
+        if self.path in ('/modules/applehealth', '/modules/fitbit') and total_content_length and total_content_length > 32 * 1024 * 1024:
+            directory = Path(app.instance_path) / 'apple_health'
+            directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+            return tempfile.TemporaryFile(dir=directory, prefix='.upload-')
+        return super()._get_file_stream(total_content_length, content_type, filename, content_length)
+
+
 app = Flask(__name__, instance_path=os.environ.get('DARNAHI_INSTANCE_PATH'))
+app.request_class = DarnahiRequest
 local_scanner = Path(app.instance_path) / 'clamav' / 'scan'
 local_ocr = Path(app.instance_path) / 'tesseract' / 'ocr'
 app.config.update(
@@ -383,6 +402,170 @@ class StrepLog(db.Model):
         return [key for key in self.symptoms.split(',') if key in strep.DIARY_SYMPTOMS]
 
 
+class AppleHealthImport(db.Model):
+    user_id = db.Column(db.Integer, db.ForeignKey('user.id'), primary_key=True)
+    state = db.Column(db.String(16), nullable=False, index=True)  # queued, running, ready, failed
+    filename = db.Column(db.String(200), nullable=False, default='')
+    uploaded = db.Column(db.DateTime, nullable=False)
+    finished = db.Column(db.DateTime)
+    available = db.Column(db.Integer, nullable=False, default=0)
+    attempts = db.Column(db.Integer, nullable=False, default=0)
+    routes = db.Column(db.Boolean, nullable=False, default=True)
+    clinical = db.Column(db.Boolean, nullable=False, default=True)
+    progress = db.Column(db.Integer, nullable=False, default=0)
+    message = db.Column(db.String(300))
+    summary = db.Column(db.Text)
+
+    @property
+    def details(self):
+        return json.loads(self.summary) if self.summary else {}
+
+
+class AppleHealthMetric(db.Model):
+    user_id = db.Column(db.Integer, db.ForeignKey('user.id'), primary_key=True)
+    metric = db.Column(db.String(80), primary_key=True)
+    label = db.Column(db.String(120), nullable=False)
+    unit = db.Column(db.String(40), nullable=False, default='')
+    agg = db.Column(db.String(4), nullable=False)
+    group = db.Column(db.String(16), nullable=False)
+    days = db.Column(db.Integer, nullable=False)
+    first = db.Column(db.Date, nullable=False)
+    last = db.Column(db.Date, nullable=False)
+
+
+class AppleHealthDay(db.Model):
+    user_id = db.Column(db.Integer, db.ForeignKey('user.id'), primary_key=True)
+    metric = db.Column(db.String(80), primary_key=True)
+    day = db.Column(db.Date, primary_key=True)
+    value = db.Column(db.Float, nullable=False)
+    low = db.Column(db.Float)
+    high = db.Column(db.Float)
+    samples = db.Column(db.Integer, nullable=False, default=1)
+
+
+class AppleHealthSleep(db.Model):
+    user_id = db.Column(db.Integer, db.ForeignKey('user.id'), primary_key=True)
+    night = db.Column(db.Date, primary_key=True)
+    start = db.Column(db.DateTime)
+    end = db.Column(db.DateTime)
+    in_bed = db.Column(db.Float, nullable=False, default=0)
+    asleep = db.Column(db.Float, nullable=False, default=0)
+    core = db.Column(db.Float, nullable=False, default=0)
+    deep = db.Column(db.Float, nullable=False, default=0)
+    rem = db.Column(db.Float, nullable=False, default=0)
+    awake = db.Column(db.Float, nullable=False, default=0)
+    source = db.Column(db.String(120), nullable=False, default='')
+
+    @property
+    def total_asleep(self):
+        # Older iPhone-only exports record time in bed but no sleep stages.
+        return (self.asleep + self.core + self.deep + self.rem) or self.in_bed
+
+
+class AppleHealthWorkout(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey('user.id'), nullable=False, index=True)
+    activity = db.Column(db.String(80), nullable=False)
+    start = db.Column(db.DateTime, nullable=False)
+    minutes = db.Column(db.Float)
+    distance_km = db.Column(db.Float)
+    energy_kcal = db.Column(db.Float)
+    heart_rate = db.Column(db.Float)
+    source = db.Column(db.String(120), nullable=False, default='')
+    route = db.Column(db.Text)
+    route_km = db.Column(db.Float)
+
+    @property
+    def route_points(self):
+        return json.loads(self.route) if self.route else None
+
+
+APPLE_HEALTH_TABLES = (AppleHealthDay, AppleHealthMetric, AppleHealthSleep, AppleHealthWorkout)
+
+
+class FitbitImport(db.Model):
+    user_id = db.Column(db.Integer, db.ForeignKey('user.id'), primary_key=True)
+    state = db.Column(db.String(16), nullable=False, index=True)  # queued, running, ready, failed
+    filename = db.Column(db.String(200), nullable=False, default='')
+    uploaded = db.Column(db.DateTime, nullable=False)
+    finished = db.Column(db.DateTime)
+    available = db.Column(db.Integer, nullable=False, default=0)
+    attempts = db.Column(db.Integer, nullable=False, default=0)
+    progress = db.Column(db.Integer, nullable=False, default=0)
+    message = db.Column(db.String(300))
+    summary = db.Column(db.Text)
+
+    @property
+    def details(self):
+        return json.loads(self.summary) if self.summary else {}
+
+
+class FitbitMetric(db.Model):
+    user_id = db.Column(db.Integer, db.ForeignKey('user.id'), primary_key=True)
+    metric = db.Column(db.String(80), primary_key=True)
+    label = db.Column(db.String(120), nullable=False)
+    unit = db.Column(db.String(40), nullable=False, default='')
+    agg = db.Column(db.String(4), nullable=False)
+    group = db.Column(db.String(16), nullable=False)
+    days = db.Column(db.Integer, nullable=False)
+    first = db.Column(db.Date, nullable=False)
+    last = db.Column(db.Date, nullable=False)
+
+
+class FitbitDay(db.Model):
+    user_id = db.Column(db.Integer, db.ForeignKey('user.id'), primary_key=True)
+    metric = db.Column(db.String(80), primary_key=True)
+    day = db.Column(db.Date, primary_key=True)
+    value = db.Column(db.Float, nullable=False)
+    low = db.Column(db.Float)
+    high = db.Column(db.Float)
+    samples = db.Column(db.Integer, nullable=False, default=1)
+
+
+class FitbitIntraday(db.Model):
+    """Per day: 5-minute average heart rate (288 values) and steps per hour (24 values), as JSON."""
+    user_id = db.Column(db.Integer, db.ForeignKey('user.id'), primary_key=True)
+    day = db.Column(db.Date, primary_key=True)
+    heart = db.Column(db.Text)
+    steps = db.Column(db.Text)
+
+
+class FitbitSleep(db.Model):
+    user_id = db.Column(db.Integer, db.ForeignKey('user.id'), primary_key=True)
+    night = db.Column(db.Date, primary_key=True)
+    start = db.Column(db.DateTime, nullable=False)
+    end = db.Column(db.DateTime, nullable=False)
+    asleep = db.Column(db.Float, nullable=False, default=0)
+    awake = db.Column(db.Float, nullable=False, default=0)
+    in_bed = db.Column(db.Float, nullable=False, default=0)
+    efficiency = db.Column(db.Float)
+    deep = db.Column(db.Float, nullable=False, default=0)
+    light = db.Column(db.Float, nullable=False, default=0)
+    rem = db.Column(db.Float, nullable=False, default=0)
+    wake = db.Column(db.Float, nullable=False, default=0)
+    naps = db.Column(db.Integer, nullable=False, default=0)
+    segments = db.Column(db.Text)
+
+    @property
+    def segment_list(self):
+        return json.loads(self.segments) if self.segments else []
+
+
+class FitbitExercise(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey('user.id'), nullable=False, index=True)
+    activity = db.Column(db.String(80), nullable=False)
+    start = db.Column(db.DateTime, nullable=False)
+    minutes = db.Column(db.Float)
+    distance_km = db.Column(db.Float)
+    energy_kcal = db.Column(db.Float)
+    heart_rate = db.Column(db.Float)
+    steps = db.Column(db.Integer)
+
+
+FITBIT_TABLES = (FitbitDay, FitbitMetric, FitbitIntraday, FitbitSleep, FitbitExercise)
+
+
 class Immunization(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     user_id = db.Column(db.Integer, db.ForeignKey('user.id'), nullable=False, index=True)
@@ -476,6 +659,10 @@ def appearance():
 
 @app.before_request
 def validate_request():
+    if request.method == 'POST' and request.path == '/modules/applehealth':
+        request.max_content_length = applehealth.MAX_UPLOAD
+    elif request.method == 'POST' and request.path == '/modules/fitbit':
+        request.max_content_length = fitbit.MAX_UPLOAD
     if request.method in {'POST', 'PUT', 'PATCH', 'DELETE'}:
         sent = request.headers.get('X-CSRF-Token') or request.form.get('csrf_token', '')
         expected = session.get('csrf')
@@ -532,6 +719,7 @@ def home():
     return render_template('index.html', active='home', immunization_enabled=immunization_enabled(),
                            measurements_enabled=module_enabled(MEASUREMENTS), ibs_enabled=module_enabled(IBS),
                            anxiety_enabled=module_enabled(ANXIETY), strep_enabled=module_enabled(STREP),
+                           applehealth_enabled=module_enabled(APPLE_HEALTH), fitbit_enabled=module_enabled(FITBIT),
                            motivation=quotes[date.today().toordinal() % len(quotes)])
 
 
@@ -1836,6 +2024,8 @@ MODULES = {
     'Ibs_Module': ('IBS tracker', 'Keep track of meals, symptoms, and patterns.'),
     'Anxiety_Module': ('Anxiety module', 'Track distress (SUDS), check in with GAD-7, and learn CBT tools.'),
     'Strep_Module': ('Strep throat', 'Check the chance of strep, keep a sore-throat diary, and learn the warning signs.'),
+    'Applehealth': ('🍎 Apple Health', 'Import your iPhone Health export and see steps, heart, sleep, and workouts.'),
+    'Fitbit': ('⌚ Fitbit', 'Import your Fitbit data from Google Takeout and see heatmaps of steps, sleep, and heart rate.'),
 }
 
 
@@ -1844,9 +2034,12 @@ MEASUREMENTS = 'Weight_Tracker'
 IBS = 'Ibs_Module'
 ANXIETY = 'Anxiety_Module'
 STREP = 'Strep_Module'
+APPLE_HEALTH = 'Applehealth'
+FITBIT = 'Fitbit'
 # Modules built into Darnahi: enabled per account, with their data kept in that account.
 NATIVE_MODULES = {IMMUNIZATION: 'immunization_tracker', MEASUREMENTS: 'measurement_tracker', IBS: 'ibs_tracker',
-                  ANXIETY: 'anxiety_tracker', STREP: 'strep_tracker'}
+                  ANXIETY: 'anxiety_tracker', STREP: 'strep_tracker',
+                  APPLE_HEALTH: 'applehealth_tracker', FITBIT: 'fitbit_tracker'}
 
 
 def module_enabled(module):
@@ -2490,6 +2683,445 @@ def strep_media(name):
     return send_from_directory(strep.MEDIA_DIR, name, max_age=86400)
 
 
+def apple_health_upload_path(user_id):
+    return Path(app.instance_path) / 'apple_health' / f'{user_id}.export'
+
+
+def apple_health_rows(metrics, since, until):
+    rows = defaultdict(list)
+    if metrics:
+        for row in AppleHealthDay.query.filter(AppleHealthDay.user_id == current_user.id, AppleHealthDay.metric.in_(metrics),
+                                               AppleHealthDay.day >= since, AppleHealthDay.day <= until) \
+                .order_by(AppleHealthDay.day):
+            rows[row.metric].append(row)
+    return rows
+
+
+@app.route('/modules/applehealth', methods=['GET', 'POST'])
+@login_required
+def applehealth_tracker():
+    if not module_enabled(APPLE_HEALTH):
+        return redirect(url_for('install', app_name_file=APPLE_HEALTH))
+    ah = applehealth
+    job = db.session.get(AppleHealthImport, current_user.id)
+    busy = bool(job and job.state in ('queued', 'running'))
+    metrics = {metric.metric: metric for metric in AppleHealthMetric.query.filter_by(user_id=current_user.id)}
+    tab = request.values.get('tab') or ('overview' if metrics else 'import')
+    if tab not in ah.TABS:
+        abort(404)
+    error, status = None, 200
+    coach = {'reply': None, 'offline': False}
+    back = redirect(url_for('applehealth_tracker', tab=tab), code=303)
+    if request.method == 'POST':
+        action = request.form.get('action')
+        if action == 'disable':
+            db.session.delete(db.session.get(EnabledModule, (current_user.id, APPLE_HEALTH)))
+            db.session.commit()
+            flash('Apple Health removed from Home. Your imported data is saved.')
+            return redirect(url_for('home'), code=303)
+        elif action == 'upload' and tab == 'import':
+            upload = request.files.get('export')
+            name = secure_filename(upload.filename or '') if upload else ''
+            if busy:
+                error, status = 'An import is already running. Wait for it to finish.', 409
+            elif not name or Path(name).suffix.lower() not in ('.zip', '.xml'):
+                error, status = 'Choose the export.zip from the Health app (or its export.xml).', 400
+            else:
+                target = apple_health_upload_path(current_user.id)
+                target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                partial = target.with_suffix('.part')
+                try:
+                    upload.save(partial)
+                    with open(partial, 'rb') as head:
+                        start = head.read(64)
+                    if not (zipfile.is_zipfile(partial) or start.lstrip(b'\xef\xbb\xbf \r\n\t').startswith(b'<')):
+                        raise ValueError
+                    os.replace(partial, target)
+                except ValueError:
+                    partial.unlink(missing_ok=True)
+                    error, status = 'This file is not a zip or XML file. Upload the export.zip from the Health app.', 400
+                except OSError:
+                    partial.unlink(missing_ok=True)
+                    error, status = 'The server could not save the export. Check free space on the data volume.', 503
+                else:
+                    values = dict(user_id=current_user.id, state='queued', filename=name[:200],
+                                  uploaded=datetime.now().replace(microsecond=0), finished=None, available=0, attempts=0,
+                                  routes=request.form.get('routes') == '1', clinical=request.form.get('clinical') == '1',
+                                  progress=0, message=None)
+                    db.session.execute(insert(AppleHealthImport).values(**values).on_conflict_do_update(
+                        index_elements=['user_id'], set_={key: values[key] for key in values if key != 'user_id'}))
+                    db.session.commit()
+                    flash('Export received. It is being imported in the background; this page updates by itself.')
+                    return redirect(url_for('applehealth_tracker', tab='import'), code=303)
+        elif action == 'delete' and tab == 'import':
+            if busy:
+                error, status = 'Wait for the import to finish before deleting.', 409
+            else:
+                for table in (*APPLE_HEALTH_TABLES, AppleHealthImport):
+                    table.query.filter_by(user_id=current_user.id).delete(synchronize_session=False)
+                db.session.commit()
+                apple_health_upload_path(current_user.id).unlink(missing_ok=True)
+                flash('Apple Health data deleted from this account.')
+                return back
+        elif action != 'summarize' or tab != 'overview':
+            abort(400)
+    anchor = max((metric.last for metric in metrics.values() if ah.visible(metric)), default=date.today())
+    view = {'anchor': anchor, 'metrics': metrics, 'job': job, 'busy': busy}
+    view['distance_unit'] = ah.distance_unit(metrics)
+    if tab == 'overview' and metrics:
+        rows = apple_health_rows([*ah.KEY_METRICS, 'RingMove', 'RingMoveGoal'], anchor - timedelta(days=150), anchor)
+        nights = AppleHealthSleep.query.filter(AppleHealthSleep.user_id == current_user.id,
+                                               AppleHealthSleep.night > anchor - timedelta(days=31)) \
+            .order_by(AppleHealthSleep.night).all()
+        view['cards'] = ah.key_cards(metrics, rows, anchor)
+        view['insights'] = ah.overview_insights(metrics, rows, nights, anchor)
+        if request.method == 'POST':
+            try:
+                coach['reply'] = apple_health_summary({'data_through': anchor.isoformat(),
+                                                       'findings': [note['text'] for note in view['insights']],
+                                                       'cards': [f"{card['label']}: {card['value']} ({card['caption']})"
+                                                                 for card in view['cards']]})
+            except ModelUnavailable:
+                coach['reply'] = ah.overview_fallback(view['insights'])
+                coach['offline'] = True
+    elif tab == 'metrics' and metrics:
+        choices = sorted((metric for metric in metrics.values() if ah.visible(metric)),
+                         key=lambda metric: (list(ah.GROUPS).index(metric.group), metric.label))
+        selected = metrics.get(request.values.get('metric')) or metrics.get('StepCount') or choices[0]
+        period = request.values.get('range', '90d')
+        if period not in measurements.RANGES or not ah.visible(selected):
+            abort(404)
+        days = measurements.RANGES[period][1]
+        since = anchor - timedelta(days=days - 1) if days else date.min
+        rows = apple_health_rows([selected.metric], since, anchor)[selected.metric]
+        graph, bands = ah.metric_chart(selected, rows)
+        view.update(choices=choices, selected=selected, period=period, graph=graph, bands=bands, stats=ah.stats(rows),
+                    recent=list(reversed(rows))[:14])
+    elif tab == 'sleep':
+        period = request.values.get('range', '30d')
+        if period not in ah.SLEEP_RANGES:
+            abort(404)
+        latest = AppleHealthSleep.query.filter_by(user_id=current_user.id).order_by(AppleHealthSleep.night.desc()).first()
+        nights = []
+        if latest:
+            nights = AppleHealthSleep.query.filter(
+                AppleHealthSleep.user_id == current_user.id,
+                AppleHealthSleep.night > latest.night - timedelta(days=ah.SLEEP_RANGES[period][1])) \
+                .order_by(AppleHealthSleep.night).all()
+        summary = ah.sleep_stats(nights)
+        view.update(period=period, nights=nights, graph=ah.sleep_chart(nights), summary=summary,
+                    insights=ah.sleep_insights(summary))
+    elif tab == 'workouts':
+        period = request.values.get('range', '90d')
+        if period not in ah.WORKOUT_RANGES:
+            abort(404)
+        query = AppleHealthWorkout.query.filter_by(user_id=current_user.id)
+        latest = query.order_by(AppleHealthWorkout.start.desc()).first()
+        workouts, chosen = [], None
+        if latest:
+            days = ah.WORKOUT_RANGES[period][1]
+            if days:
+                query = query.filter(AppleHealthWorkout.start >= latest.start - timedelta(days=days))
+            workouts = query.order_by(AppleHealthWorkout.start.desc()).all()
+        if request.values.get('workout'):
+            chosen = AppleHealthWorkout.query.filter_by(id=request.values.get('workout', type=int),
+                                                        user_id=current_user.id).first_or_404()
+        view.update(period=period, workouts=workouts[:60], count=len(workouts), chosen=chosen,
+                    totals=ah.workout_totals(workouts),
+                    weeks=ah.weekly_minutes(workouts, latest.start.date()) if latest else None)
+    return render_template('applehealth.html', active='home', tab=tab, view=view, coach=coach, error=error, ah=ah,
+                           m=measurements), status
+
+
+def run_apple_health_job():
+    """Claim and import one uploaded export. The lease lets a restarted worker pick it up again."""
+    now = int(time())
+    job = AppleHealthImport.query.filter(AppleHealthImport.state.in_(('queued', 'running')),
+                                         AppleHealthImport.available <= now).order_by(AppleHealthImport.uploaded).first()
+    if job is None:
+        return False
+    user_id, attempts, include_routes, include_clinical = job.user_id, job.attempts + 1, job.routes, job.clinical
+    if not AppleHealthImport.query.filter_by(user_id=user_id, state=job.state, available=job.available).update(
+            {'state': 'running', 'available': now + 600, 'attempts': attempts, 'progress': 0}, synchronize_session=False):
+        db.session.rollback()
+        return True
+    db.session.commit()
+    claimed = AppleHealthImport.query.filter_by(user_id=user_id, state='running', attempts=attempts)
+    path = apple_health_upload_path(user_id)
+
+    def finish(state, message=None, **extra):
+        claimed.update({'state': state, 'message': message, 'finished': datetime.now().replace(microsecond=0), **extra},
+                       synchronize_session=False)
+        db.session.commit()
+        path.unlink(missing_ok=True)
+
+    if attempts > 2:
+        finish('failed', 'The import stopped twice before finishing. Try a newer export.')
+        return True
+
+    def progress(count):
+        claimed.update({'progress': count, 'available': int(time()) + 600}, synchronize_session=False)
+        db.session.commit()
+
+    try:
+        result = applehealth.parse_export(path, include_routes, progress, include_clinical)
+    except applehealth.ExportError as issue:
+        finish('failed', str(issue))
+        return True
+    except (OSError, EOFError, zipfile.BadZipFile, RuntimeError, ValueError):
+        finish('failed', 'The export could not be read. Export it again from the Health app and upload the new zip.')
+        return True
+    if not claimed.first():
+        db.session.rollback()
+        return True
+    for table in APPLE_HEALTH_TABLES:
+        table.query.filter_by(user_id=user_id).delete(synchronize_session=False)
+    for table, rows in ((AppleHealthMetric, result['metrics']), (AppleHealthDay, result['days']),
+                        (AppleHealthSleep, result['sleep']), (AppleHealthWorkout, result['workouts'])):
+        for index in range(0, len(rows), 5000):
+            db.session.execute(insert(table), [{'user_id': user_id, **row} for row in rows[index:index + 5000]])
+    summary = result['summary']
+    owner = db.session.get(User, user_id)
+    if result['clinical'] and owner:
+        try:
+            directory, added = store_apple_health_records(owner, result['clinical'])
+        except OSError:
+            summary['warning'] = 'Provider records could not be saved to Records. Check free space on the data volume.'
+        else:
+            queue_health_files(user_id, directory, added)
+            summary.update(clinical_files=len(result['clinical']), clinical_added=len(added))
+    finish('ready', summary['warning'], progress=summary['records'], summary=json.dumps(summary))
+    return True
+
+
+def store_apple_health_records(owner, documents):
+    """Write provider records as text files in the account's Records (and its search mirror).
+    Returns the records folder and the names that are new or changed, which then need analysis."""
+    paths = owner.get_paths()
+    directory, mirror = Path(paths['summary_dir']), Path(paths['ocr_files'])
+    if directory.is_symlink() or mirror.is_symlink():
+        raise OSError('The records folder is unavailable.')
+    changed = []
+    for document in documents:
+        data = document['text'].encode()
+        target = directory / document['name']
+        if target.is_file() and target.read_bytes() == data:
+            continue
+        for base in (directory, mirror):
+            path = base / document['name']
+            path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            with tempfile.NamedTemporaryFile(dir=path.parent, prefix='.upload-', delete=False) as staged:
+                staged.write(data)
+            os.chmod(staged.name, 0o600)
+            os.replace(staged.name, path)
+        changed.append(document['name'])
+    return directory, changed
+
+
+def fitbit_upload_path(user_id):
+    return Path(app.instance_path) / 'fitbit' / f'{user_id}.zip'
+
+
+def fitbit_rows(metrics, since, until):
+    rows = defaultdict(list)
+    if metrics:
+        for row in FitbitDay.query.filter(FitbitDay.user_id == current_user.id, FitbitDay.metric.in_(metrics),
+                                          FitbitDay.day >= since, FitbitDay.day <= until).order_by(FitbitDay.day):
+            rows[row.metric].append(row)
+    return rows
+
+
+@app.route('/modules/fitbit', methods=['GET', 'POST'])
+@login_required
+def fitbit_tracker():
+    if not module_enabled(FITBIT):
+        return redirect(url_for('install', app_name_file=FITBIT))
+    fb, ah = fitbit, applehealth
+    job = db.session.get(FitbitImport, current_user.id)
+    busy = bool(job and job.state in ('queued', 'running'))
+    metrics = {metric.metric: metric for metric in FitbitMetric.query.filter_by(user_id=current_user.id)}
+    tab = request.values.get('tab') or ('overview' if metrics else 'import')
+    if tab not in fb.PAGES:
+        abort(404)
+    error, status = None, 200
+    coach = {'reply': None, 'offline': False}
+    if request.method == 'POST':
+        action = request.form.get('action')
+        if action == 'disable':
+            db.session.delete(db.session.get(EnabledModule, (current_user.id, FITBIT)))
+            db.session.commit()
+            flash('Fitbit removed from Home. Your imported data is saved.')
+            return redirect(url_for('home'), code=303)
+        elif action == 'upload' and tab == 'import':
+            upload = request.files.get('export')
+            name = secure_filename(upload.filename or '') if upload else ''
+            if busy:
+                error, status = 'An import is already running. Wait for it to finish.', 409
+            elif not name or Path(name).suffix.lower() != '.zip':
+                error, status = 'Choose the zip file from Google Takeout.', 400
+            else:
+                target = fitbit_upload_path(current_user.id)
+                target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                partial = target.with_suffix('.part')
+                try:
+                    upload.save(partial)
+                    if not zipfile.is_zipfile(partial):
+                        raise ValueError
+                    os.replace(partial, target)
+                except ValueError:
+                    partial.unlink(missing_ok=True)
+                    error, status = 'This file is not a zip. Upload the zip from Google Takeout.', 400
+                except OSError:
+                    partial.unlink(missing_ok=True)
+                    error, status = 'The server could not save the export. Check free space on the data volume.', 503
+                else:
+                    values = dict(user_id=current_user.id, state='queued', filename=name[:200],
+                                  uploaded=datetime.now().replace(microsecond=0), finished=None, available=0, attempts=0,
+                                  progress=0, message=None)
+                    db.session.execute(insert(FitbitImport).values(**values).on_conflict_do_update(
+                        index_elements=['user_id'], set_={key: values[key] for key in values if key != 'user_id'}))
+                    db.session.commit()
+                    flash('Export received. It is being imported in the background; this page updates by itself.')
+                    return redirect(url_for('fitbit_tracker', tab='import'), code=303)
+        elif action == 'delete' and tab == 'import':
+            if busy:
+                error, status = 'Wait for the import to finish before deleting.', 409
+            else:
+                for table in (*FITBIT_TABLES, FitbitImport):
+                    table.query.filter_by(user_id=current_user.id).delete(synchronize_session=False)
+                db.session.commit()
+                fitbit_upload_path(current_user.id).unlink(missing_ok=True)
+                flash('Fitbit data deleted from this account.')
+                return redirect(url_for('fitbit_tracker', tab='import'), code=303)
+        elif action != 'summarize' or tab != 'overview':
+            abort(400)
+    anchor = max((metric.last for metric in metrics.values()), default=date.today())
+    view = {'anchor': anchor, 'metrics': metrics, 'job': job, 'busy': busy}
+    if tab == 'overview' and metrics:
+        rows = fitbit_rows([*fb.KEY_METRICS, 'VeryActiveMinutes', 'FairlyActiveMinutes'], anchor - timedelta(days=150), anchor)
+        nights = FitbitSleep.query.filter(FitbitSleep.user_id == current_user.id,
+                                          FitbitSleep.night > anchor - timedelta(days=30)).order_by(FitbitSleep.night).all()
+        view['cards'] = ah.key_cards(metrics, rows, anchor, fb.KEY_METRICS)
+        view['insights'] = fb.overview_insights(rows, nights, anchor)
+        if request.method == 'POST':
+            try:
+                coach['reply'] = fitbit_summary({'data_through': anchor.isoformat(),
+                                                 'findings': [note['text'] for note in view['insights']],
+                                                 'cards': [f"{card['label']}: {card['value']} ({card['caption']})" for card in view['cards']]})
+            except ModelUnavailable:
+                coach['reply'] = ah.overview_fallback(view['insights'])
+                coach['offline'] = True
+    elif tab == 'activity' and metrics:
+        period = request.values.get('range', '28d')
+        if period not in fb.HEATMAP_DAYS:
+            abort(404)
+        days = fb.HEATMAP_DAYS[period]
+        intraday = FitbitIntraday.query.filter(FitbitIntraday.user_id == current_user.id, FitbitIntraday.steps.isnot(None),
+                                               FitbitIntraday.day > anchor - timedelta(days=days)).order_by(FitbitIntraday.day).all()
+        rows = fitbit_rows(['StepCount', *(name for name, _, _ in fb.INTENSITY)], anchor - timedelta(days=days - 1), anchor)
+        exercises = FitbitExercise.query.filter_by(user_id=current_user.id).order_by(FitbitExercise.start.desc()).limit(20).all()
+        view.update(period=period, heatmap=fb.steps_heatmap([(row.day, json.loads(row.steps)) for row in intraday], days),
+                    steps=fb.daily_bars(rows['StepCount'], fb.STEP_GOAL), intensity=fb.stacked_minutes(rows, days),
+                    exercises=exercises, distance_unit=ah.distance_unit(metrics))
+    elif tab == 'heart' and metrics:
+        days = FitbitIntraday.query.filter(FitbitIntraday.user_id == current_user.id, FitbitIntraday.heart.isnot(None))
+        latest = days.order_by(FitbitIntraday.day.desc()).first()
+        chosen = None
+        if latest:
+            try:
+                wanted = date.fromisoformat(request.values.get('day', '')) if request.values.get('day') else latest.day
+            except ValueError:
+                abort(404)
+            chosen = days.filter(FitbitIntraday.day == wanted).first()
+        values = json.loads(chosen.heart) if chosen else []
+        resting = db.session.get(FitbitDay, (current_user.id, 'RestingHeartRate', chosen.day)) if chosen else None
+        trend = fitbit_rows(['RestingHeartRate', 'HeartRateVariabilityRMSSD'], anchor - timedelta(days=89), anchor)
+        charts = [(metrics[name], ah.metric_chart(metrics[name], trend[name])[0]) for name in ('RestingHeartRate', 'HeartRateVariabilityRMSSD')
+                  if name in metrics and trend[name]]
+        view.update(chosen=chosen, latest=latest, graph=fb.heart_day_chart(values, chosen.day, resting.value if resting else None) if chosen else None,
+                    day_stats=fb.heart_summary(values), resting=resting, trends=charts,
+                    previous=days.filter(FitbitIntraday.day < chosen.day).order_by(FitbitIntraday.day.desc()).first() if chosen else None,
+                    following=days.filter(FitbitIntraday.day > chosen.day).order_by(FitbitIntraday.day).first() if chosen else None)
+    elif tab == 'sleep':
+        period = request.values.get('range', '30d')
+        if period not in fb.TIMELINE_NIGHTS:
+            abort(404)
+        latest = FitbitSleep.query.filter_by(user_id=current_user.id).order_by(FitbitSleep.night.desc()).first()
+        nights = FitbitSleep.query.filter(FitbitSleep.user_id == current_user.id,
+                                          FitbitSleep.night > latest.night - timedelta(days=fb.TIMELINE_NIGHTS[period])) \
+            .order_by(FitbitSleep.night).all() if latest else []
+        scores = [row.value for row in fitbit_rows(['SleepScore'], nights[0].night, nights[-1].night)['SleepScore']] if nights else []
+        summary = fb.sleep_stats(nights)
+        view.update(period=period, nights=nights, timeline=fb.sleep_timeline(nights), summary=summary,
+                    insights=fb.sleep_insights(summary, scores))
+    elif tab == 'trends' and metrics:
+        choices = sorted(metrics.values(), key=lambda metric: (list(ah.GROUPS).index(metric.group), metric.label))
+        selected = metrics.get(request.values.get('metric')) or metrics.get('StepCount') or choices[0]
+        period = request.values.get('range', '90d')
+        if period not in measurements.RANGES:
+            abort(404)
+        days = measurements.RANGES[period][1]
+        rows = fitbit_rows([selected.metric], anchor - timedelta(days=days - 1) if days else date.min, anchor)[selected.metric]
+        graph, bands = ah.metric_chart(selected, rows)
+        view.update(choices=choices, selected=selected, period=period, graph=graph, bands=bands, stats=ah.stats(rows),
+                    recent=list(reversed(rows))[:14])
+    return render_template('fitbit.html', active='home', tab=tab, view=view, coach=coach, error=error, fb=fb, ah=ah,
+                           m=measurements), status
+
+
+def run_fitbit_job():
+    """Claim and import one uploaded Takeout zip; same lease rules as the Apple Health import."""
+    now = int(time())
+    job = FitbitImport.query.filter(FitbitImport.state.in_(('queued', 'running')),
+                                    FitbitImport.available <= now).order_by(FitbitImport.uploaded).first()
+    if job is None:
+        return False
+    user_id, attempts = job.user_id, job.attempts + 1
+    if not FitbitImport.query.filter_by(user_id=user_id, state=job.state, available=job.available).update(
+            {'state': 'running', 'available': now + 600, 'attempts': attempts, 'progress': 0}, synchronize_session=False):
+        db.session.rollback()
+        return True
+    db.session.commit()
+    claimed = FitbitImport.query.filter_by(user_id=user_id, state='running', attempts=attempts)
+    path = fitbit_upload_path(user_id)
+
+    def finish(state, message=None, **extra):
+        claimed.update({'state': state, 'message': message, 'finished': datetime.now().replace(microsecond=0), **extra},
+                       synchronize_session=False)
+        db.session.commit()
+        path.unlink(missing_ok=True)
+
+    if attempts > 2:
+        finish('failed', 'The import stopped twice before finishing. Try a new Takeout export.')
+        return True
+
+    def progress(count):
+        claimed.update({'progress': count, 'available': int(time()) + 600}, synchronize_session=False)
+        db.session.commit()
+
+    try:
+        result = fitbit.parse_export(path, progress, server_zone=os.environ.get('TZ'))
+    except applehealth.ExportError as issue:
+        finish('failed', str(issue))
+        return True
+    except (OSError, EOFError, zipfile.BadZipFile, RuntimeError, ValueError):
+        finish('failed', 'The export could not be read. Make a new Takeout export and upload that zip.')
+        return True
+    if not claimed.first():
+        db.session.rollback()
+        return True
+    for table in FITBIT_TABLES:
+        table.query.filter_by(user_id=user_id).delete(synchronize_session=False)
+    for table, rows in ((FitbitMetric, result['metrics']), (FitbitDay, result['days']), (FitbitIntraday, result['intraday']),
+                        (FitbitSleep, result['sleep']), (FitbitExercise, result['exercises'])):
+        for index in range(0, len(rows), 5000):
+            db.session.execute(insert(table), [{'user_id': user_id, **row} for row in rows[index:index + 5000]])
+    summary = result['summary']
+    message = None if summary['zone'] else ('The export has no time zone, so heart rate and steps are shown in UTC.')
+    finish('ready', message, progress=summary['samples'], summary=json.dumps(summary))
+    return True
+
+
 @app.get('/specialties')
 @login_required
 def specialty_catalog():
@@ -2600,12 +3232,34 @@ def page_error(error):
     help_text = {
         403: 'You do not have access to this page.',
         404: 'This page or record could not be found.',
-        413: 'Keep each file under 25 MB and the full upload under 128 MB.',
+        413: ('Keep the Apple Health export under 4 GB.' if request.path == '/modules/applehealth' else
+              'Keep the Fitbit Takeout zip under 8 GB.' if request.path == '/modules/fitbit' else
+              'Keep each file under 25 MB and the full upload under 128 MB.'),
     }
     return render_template('page_error.html', message=help_text.get(error.code, error.description)), error.code
+
+
+def apple_health_worker():
+    """Background importer for Apple Health and Fitbit exports; started once per server process."""
+    from threading import Thread
+    from time import sleep
+
+    def run():
+        while True:
+            try:
+                with app.app_context():
+                    did_work = run_apple_health_job() or run_fitbit_job()
+            except Exception as error:  # keep the loop alive; the lease retries the job
+                app.logger.error('Device import failed (%s)', type(error).__name__)
+                did_work = False
+            if not did_work:
+                sleep(3)
+
+    Thread(target=run, name='apple-health-import', daemon=True).start()
 
 
 if __name__ == '__main__':
     with app.app_context():
         db.create_all()
+    apple_health_worker()
     app.run(os.environ.get('DARNAHI_BIND', '0.0.0.0'), port=3001)

@@ -6,7 +6,7 @@ from time import sleep
 
 
 def post_worker_init(worker):
-    from darna import app, run_analysis_job
+    from darna import app, apple_health_worker, run_analysis_job
 
     def stop_server():
         if os.getppid() == worker.ppid:
@@ -26,3 +26,4 @@ def post_worker_init(worker):
                 sleep(2)
 
     Thread(target=run, name='record-analysis', daemon=True).start()
+    apple_health_worker()

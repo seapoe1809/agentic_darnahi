@@ -39,6 +39,12 @@
     {% if strep_enabled %}{% set tools = tools + [
       ('strep_tracker', 'Strep throat', 'Check the chance of strep and keep a sore-throat diary.', '✚', 'peach')
     ] %}{% endif %}
+    {% if fitbit_enabled %}{% set tools = tools + [
+      ('fitbit_tracker', 'Fitbit', 'See step heatmaps, sleep patterns, and heart rate from your Fitbit.', '⌚', 'aqua')
+    ] %}{% endif %}
+    {% if applehealth_enabled %}{% set tools = tools + [
+      ('applehealth_tracker', 'Apple Health', 'See steps, heart, sleep, and workouts from your iPhone.', '🍎', 'violet')
+    ] %}{% endif %}
     {% set tools = tools + [
       ('specialty_catalog', 'Specialty agents', 'Review selected records and prepare for a visit.', '✦', 'violet'),
       ('pi', 'Optional modules', 'Add trackers to your Home.', '⋯', 'peach')

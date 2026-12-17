@@ -474,3 +474,91 @@ progress { width: 100%; accent-color: var(--accent); }
 .flag-chips label:has(:checked) { border-color: light-dark(#b32136, #ff9ca4); background: var(--error-surface); color: var(--error); box-shadow: inset 0 0 0 1px light-dark(#b32136, #ff9ca4); }
 p.insight { margin: 0; }
 .entry-title small { margin-inline-start: .35rem; }
+
+/* Apple Health module */
+.apple-tabs a { font-size: .8rem; padding-inline: .15rem; }
+.line-apple { color: light-dark(#c2264b, #ff8fa8); }
+.measure-chart .series .area { fill: currentColor; opacity: .1; }
+.measure-chart .guide { stroke: var(--muted); stroke-width: 1; stroke-dasharray: 5 4; }
+.measure-chart .bar .hit { fill: transparent; cursor: pointer; }
+.measure-chart .bar.selected rect:not(.hit), .measure-chart .bar:hover rect:not(.hit) { opacity: .75; }
+.measure-chart .bar-fill { fill: light-dark(#a9b3c2, #5a6474); }
+.measure-chart .bar.met .bar-fill, .swatch.bar-met { fill: var(--accent); background: var(--accent); }
+.stage-deep { fill: light-dark(#3b3a8f, #8f8cf0); background: light-dark(#3b3a8f, #8f8cf0); }
+.stage-core { fill: light-dark(#3f7fd6, #7fb2ff); background: light-dark(#3f7fd6, #7fb2ff); }
+.stage-rem { fill: light-dark(#38a9c9, #84dcf2); background: light-dark(#38a9c9, #84dcf2); }
+.stage-asleep { fill: light-dark(#5f8fc9, #9cbbe6); background: light-dark(#5f8fc9, #9cbbe6); }
+.stage-awake { fill: light-dark(#e8825c, #ffad8a); background: light-dark(#e8825c, #ffad8a); }
+.stage-in_bed { fill: light-dark(#c8d3e2, #3c4656); background: light-dark(#c8d3e2, #3c4656); }
+.swatch.guide-swatch { height: 0; border-top: 2px dashed var(--muted); border-radius: 0; }
+.range-chips.three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.range-chips.four { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.stat-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .6rem; }
+@media (min-width: 40rem) { .stat-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+.stat-card { display: grid; gap: .15rem; align-content: start; min-width: 0; padding: .8rem; color: var(--ink); text-decoration: none; }
+a.stat-card:hover { border-color: var(--accent); }
+.stat-label { color: var(--muted); font-size: .8rem; font-weight: 650; }
+.stat-value { font-size: 1.3rem; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.stat-caption { color: var(--muted); font-size: .75rem; }
+.spark { width: 100%; height: 2rem; margin-block: .2rem; }
+.spark path { fill: none; stroke: light-dark(#c2264b, #ff8fa8); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
+.stat-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(7rem, 1fr)); gap: .5rem; margin: 0; }
+.stat-row > div { padding: .6rem .75rem; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); }
+.stat-row dt { color: var(--muted); font-size: .78rem; }
+.stat-row dd { margin: .1rem 0 0; font-weight: 700; font-variant-numeric: tabular-nums; }
+.metric-picker select { width: 100%; }
+.day-row time { font-size: .8rem; }
+.workout-row { grid-template-columns: auto minmax(0, 1fr); grid-template-areas: 'thumb value' 'thumb time'; column-gap: .75rem; color: var(--ink); text-decoration: none; padding-inline-end: .9rem; }
+a.workout-row:hover { border-color: var(--accent); }
+.route-thumb { grid-area: thumb; width: 72px; height: 48px; border-radius: .5rem; background: var(--well); }
+.route-thumb.none { display: grid; place-items: center; font-size: 1.4rem; }
+.route-thumb path, .route-map path { fill: none; stroke: light-dark(#c2264b, #ff8fa8); stroke-width: 2.5; stroke-linecap: round; stroke-linejoin: round; }
+.route-thumb path { stroke-width: 1.6; }
+.route-map { width: 100%; height: auto; border-radius: var(--radius); background: var(--well); }
+.route-start { fill: light-dark(#087443, #77e6a5); }
+.route-end { fill: var(--ink); }
+.import-facts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .3rem .8rem; margin: 0; padding: 0; list-style: none; color: var(--muted); }
+.import-facts strong { color: var(--ink); }
+.day-table { width: 100%; border-collapse: collapse; font-size: .9rem; }
+.day-table th, .day-table td { padding: .45rem .3rem; border-bottom: 1px solid var(--line); text-align: start; vertical-align: top; }
+.day-table thead th { color: var(--muted); font-size: .78rem; font-weight: 650; }
+.day-table tbody th { color: var(--muted); font-weight: 500; }
+.day-table td { font-weight: 700; text-align: end; font-variant-numeric: tabular-nums; }
+.day-table td small { display: block; color: var(--muted); font-size: .75rem; font-weight: 500; }
+
+/* Fitbit module. Categorical slots come from the validated reference palette (light / dark steps);
+   magnitude uses one hue (the accent) from light to dark. */
+.title-row { display: flex; align-items: center; justify-content: space-between; gap: .75rem; }
+.title-row .button { min-height: 40px; padding: .35rem 1rem; }
+.title-row .button[aria-current] { border-color: var(--accent); background: var(--soft); }
+.fitbit-page { --stage-deep: light-dark(#257de0, #338ced); --stage-light: light-dark(#00b894, #00a888);
+  --stage-rem: light-dark(#6a4ce2, #9887ef); --stage-wake: light-dark(#f47230, #e76624); --heart: light-dark(#ec4647, #eb6263); }
+.fitbit-page .stage-deep { fill: var(--stage-deep); background: var(--stage-deep); }
+.fitbit-page .stage-light { fill: var(--stage-light); background: var(--stage-light); }
+.fitbit-page .stage-rem { fill: var(--stage-rem); background: var(--stage-rem); }
+.fitbit-page .stage-wake { fill: var(--stage-wake); background: var(--stage-wake); }
+.line-heart { color: var(--heart); }
+.measure-chart .line-heart .stroke { stroke-width: 1.6; }
+.spark.fitbit path { stroke: var(--accent); }
+.heatmap { display: block; width: 100%; height: auto; }
+.heatmap .tick { fill: var(--muted); font-size: 9px; font-weight: 550; }
+.heatmap .grid { stroke: var(--line); stroke-width: .6; stroke-dasharray: 2 3; }
+.heatmap .hit { fill: transparent; }
+.heatmap .point { cursor: pointer; }
+.heatmap g.point:hover rect:not(.hit), .heatmap g.point.selected rect:not(.hit) { opacity: .7; }
+.heatmap rect.point.selected, .heatmap rect.point:hover { stroke: var(--ink); stroke-width: 1.2; }
+.heat-0 { fill: var(--well); background: var(--well); }
+.heat-1 { fill: color-mix(in srgb, var(--accent) 16%, var(--surface)); background: color-mix(in srgb, var(--accent) 16%, var(--surface)); }
+.heat-2 { fill: color-mix(in srgb, var(--accent) 36%, var(--surface)); background: color-mix(in srgb, var(--accent) 36%, var(--surface)); }
+.heat-3 { fill: color-mix(in srgb, var(--accent) 56%, var(--surface)); background: color-mix(in srgb, var(--accent) 56%, var(--surface)); }
+.heat-4 { fill: color-mix(in srgb, var(--accent) 78%, var(--surface)); background: color-mix(in srgb, var(--accent) 78%, var(--surface)); }
+.heat-5 { fill: var(--accent); background: var(--accent); }
+.heat-legend { align-items: center; gap: .25rem; }
+.heat-legend .swatch { width: 1.1rem; }
+.int-high { fill: var(--accent); background: var(--accent); }
+.int-mid { fill: color-mix(in srgb, var(--accent) 62%, var(--surface)); background: color-mix(in srgb, var(--accent) 62%, var(--surface)); }
+.int-low { fill: color-mix(in srgb, var(--accent) 30%, var(--surface)); background: color-mix(in srgb, var(--accent) 30%, var(--surface)); }
+.swatch.bar-under { background: light-dark(#a9b3c2, #5a6474); }
+.table-view summary { cursor: pointer; color: var(--accent); font-weight: 650; font-size: .875rem; min-height: 44px; display: flex; align-items: center; }
+.day-picker { display: grid; grid-template-columns: 44px minmax(0, 1fr) 44px; gap: .5rem; align-items: center; }
+.day-picker .button { min-height: 44px; padding: 0; display: grid; place-items: center; font-size: 1.3rem; }

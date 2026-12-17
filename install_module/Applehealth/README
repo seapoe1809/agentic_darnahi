@@ -1,0 +1,31 @@
+Apple Health
+
+This module is built into Darnahi; nothing to install. Open Optional modules, choose Apple Health, and Add to Home.
+
+On the iPhone, open Health, tap your picture, choose Export All Health Data, and upload the export.zip on the
+module's Import tab. Darnahi reads it in the background and shows:
+
+- Overview: key numbers (steps, exercise, active energy, resting heart rate, HRV, weight, VO2 max, blood oxygen)
+  with 30-day sparklines, plain-language insights, and a Darnabot summary from the local model.
+- Metrics: any quantity in the export as a daily chart (weekly or monthly averages over long ranges).
+- Sleep: nightly stage bars (deep, core, REM, awake), typical bedtime and wake time.
+- Workouts: weekly minutes against the 150-minute goal, totals by activity, and each workout's GPS route shape.
+
+How it works, and why it is light enough for a Raspberry Pi or the Docker container:
+
+- The export is streamed out of the zip with expat; nothing is unpacked and memory stays flat
+  (about 2 million records in under 10 seconds and 75 MB on a laptop).
+- Only daily values, sleep nights, and workouts are stored, in the account's tables in users.db.
+  The uploaded zip is deleted after the import. A new import replaces the old one.
+- Large uploads spool to the instance folder (the /data volume in Docker), not the container's /tmp.
+- The import runs in the server's own background worker. No InfluxDB, Grafana, or extra container.
+- Steps and distance counted by both the iPhone and the Watch are not added twice: each day uses the source
+  with the larger total. Units follow the export (lb or kg, mi or km). Route shapes are drawn without map
+  tiles, so no location leaves the server.
+
+The code lives in applehealth.py and templates/applehealth.html. harnesses/apple_health_sample.py builds a
+synthetic export for testing.
+
+Credit: inspired by apple-health-grafana by k0rventen (https://github.com/k0rventen/apple-health-grafana),
+which the earlier Darnahi module installed with Docker. This version is a new implementation for Darnahi and
+does not include that project's code.

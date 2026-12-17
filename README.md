@@ -2,7 +2,7 @@
 
 <img src="https://github.com/seapoe1809/Health_server/blob/main/static/favicon.png" width =150, height=150>
 
-Darnahi Agentic is a self-hosted, phone-first health record workspace. Keep records and symptom notes, review your Chartit history, and ask Darnabot questions about your files and attachments through a local Ollama model. Built-in trackers for measurements, IBS, anxiety, and strep throat chart your entries with normal-range bands and plain-language insights. Every account keeps its own data.
+Darnahi Agentic is a self-hosted, phone-first health record workspace. Keep records and symptom notes, review your Chartit history, and ask Darnabot questions about your files and attachments through a local Ollama model. Built-in trackers for measurements, IBS, anxiety, and strep throat chart your entries with normal-range bands and plain-language insights, and Apple Health and Fitbit exports import into the same charts. Every account keeps its own data.
 
 ## Screenshots
 
@@ -35,6 +35,14 @@ The screenshots use synthetic records only.
 | ![IBS tips and calming exercises](screenshots/ibs-checker-mobile.png) | ![SUDS distress chart](screenshots/anxiety-mobile.png) | ![GAD-7 score with Darnabot guidance](screenshots/gad7-mobile.png) |
 | **Anxiety tools** | **Strep throat check** | **Sore-throat diary** |
 | ![Box breathing and thought helper](screenshots/anxiety-tools-mobile.png) | ![McIsaac result with Darnabot](screenshots/strep-mobile.png) | ![Temperature chart with antibiotic days](screenshots/strep-diary-mobile.png) |
+
+### Apple Health and Fitbit
+
+| Apple Health overview | Apple Health sleep | Workout route |
+| --- | --- | --- |
+| ![Key numbers with 30-day sparklines](screenshots/applehealth-mobile.png) | ![Nightly sleep stages against 7 hours](screenshots/applehealth-sleep-mobile.png) | ![Run with its GPS route shape, drawn without map tiles](screenshots/applehealth-workout-mobile.png) |
+| **Fitbit steps by hour** | **Fitbit heart rate through the day** | **Fitbit sleep pattern** |
+| ![Hour-by-day steps heatmap](screenshots/fitbit-activity-mobile.png) | ![Heart rate in 5-minute averages with the resting rate marked](screenshots/fitbit-heart-mobile.png) | ![Sleep-regularity timeline colored by stage](screenshots/fitbit-sleep-mobile.png) |
 
 ## Install and run
 
@@ -74,7 +82,7 @@ The Compose stack downloads the same models into a persistent Ollama volume. Dow
 - **Share records** creates a ZIP encrypted with your chosen password. When you select PDFs, the archive includes a merged PDF with an index that links to each document. The public Gradio link expires after one completed download or 15 minutes. Send the password separately. If the relay is unavailable, download the encrypted ZIP on your device. [Gradio share links](https://www.gradio.app/guides/understanding-gradio-share-links)
 - **Ask** accepts PDFs and pictures and keeps compact conversation memory in the local account session. Use **Clear conversation** to remove that session’s attachments and memory.
 - **Log a symptom** drafts an editable SOAP note with a tentative assessment and plan for informational use.
-- **Optional modules** are built in and work on every platform: the Wellness tracker, Measurement tracker (weight, blood pressure, glucose), IBS tracker (food and symptom logs, FODMAP checker), Anxiety module (SUDS, GAD-7, CBT tools), and Strep throat (McIsaac check and sore-throat diary). Each account adds the ones it wants to Home and keeps its own entries.
+- **Optional modules** are built in and work on every platform: the Wellness tracker, Measurement tracker (weight, blood pressure, glucose), IBS tracker (food and symptom logs, FODMAP checker), Anxiety module (SUDS, GAD-7, CBT tools), Strep throat (McIsaac check and sore-throat diary), Apple Health (import the iPhone Health export.zip to chart steps, heart, sleep, and workouts, and add provider health records to Records), and Fitbit (import a Google Takeout zip for step heatmaps, sleep-regularity timelines, and heart rate through the day). Both imports run in the background inside Darnahi, with no extra containers. Each account adds the ones it wants to Home and keeps its own entries.
 
 ## Data and verification
 

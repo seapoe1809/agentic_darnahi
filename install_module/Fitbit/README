@@ -1,0 +1,33 @@
+Fitbit
+
+This module is built into Darnahi; nothing to install. Open Optional modules, choose Fitbit, and Add to Home.
+
+Export your data at https://takeout.google.com (select only Fitbit, .zip), then upload the zip on the module's
+Import page. Darnahi reads it in the background and shows:
+
+- Overview: key numbers (steps, resting heart rate, HRV, sleep score, Active Zone Minutes, SpO2, breathing rate,
+  weight) with 30-day sparklines, insights, and a Darnabot summary from the local model.
+- Activity: an hour-by-day steps heatmap, daily steps against 10,000, stacked active minutes, and recent exercise.
+- Heart: heart rate through any day in 5-minute averages (with your resting rate marked), plus resting heart
+  rate and HRV over 90 days.
+- Sleep: a sleep-regularity timeline (each night from 8 PM to noon, colored by stage), typical bedtime and wake,
+  efficiency, stage shares, and insights.
+- Trends: any imported measurement as a daily chart over 7 days to all time.
+
+How it works, and why it suits a Raspberry Pi or the Docker container:
+
+- Files are found by name anywhere in the zip, since Takeout layouts change between years.
+- Minute-level files are scanned with a regular expression instead of being decoded as JSON, so memory stays
+  flat: two years (3.8 million readings) import in about 6 seconds using under 40 MB.
+- Only daily values, 24 hourly step counts and 288 five-minute heart rate averages per day, sleep stages, and
+  exercises are stored. The uploaded zip is deleted after the import. A new import replaces the old one.
+- Fitbit stores minute heart rate and steps in UTC; they are shifted to the time zone in Profile.csv
+  (or the server's TZ). Weight units are worked out from BMI and height, then the profile setting.
+- Large uploads spool to the instance folder (the /data volume in Docker). The import runs in the server's
+  background worker. No InfluxDB, Grafana, API tokens, or extra container, and nothing leaves the server.
+
+The code lives in fitbit.py and templates/fitbit.html. harnesses/fitbit_sample.py builds a synthetic Takeout zip.
+
+Credit: inspired by fitbit-grafana by arpanghosh8453 (https://github.com/arpanghosh8453/fitbit-grafana), which
+fetches from the Fitbit Web API into InfluxDB and Grafana. This is a new implementation for Darnahi and does
+not include that project's code. Fitbit is a trademark of Google LLC; this module is not affiliated with Google.

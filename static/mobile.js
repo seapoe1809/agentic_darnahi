@@ -365,3 +365,12 @@ for (const button of document.querySelectorAll('button[data-timer]')) {
     }, 1000);
   });
 }
+
+// Pickers that reload their page as soon as a choice is made.
+for (const select of document.querySelectorAll('select[data-autosubmit]')) {
+  select.form.querySelector('.js-hidden')?.setAttribute('hidden', '');
+  select.addEventListener('change', () => select.form.submit());
+}
+for (const input of document.querySelectorAll('input[data-autosubmit-input]')) {
+  input.addEventListener('change', () => { if (input.value) input.form.submit(); });
+}

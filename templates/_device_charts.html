@@ -1,0 +1,40 @@
+{# Shared SVG chart markup for the Apple Health and Fitbit modules. #}
+{% macro chart_svg(graph, title_id, desc) %}
+<figure class="measure-figure">
+  <svg class="measure-chart" viewBox="0 0 {{ graph.width }} {{ graph.height }}" role="img" aria-labelledby="{{ title_id }} {{ title_id }}-desc">
+    <desc id="{{ title_id }}-desc">{{ desc }}</desc>
+    {% for band in graph.bands %}<rect class="{{ band.css }}" x="{{ graph.left }}" y="{{ band.y }}" width="{{ graph.right - graph.left }}" height="{{ band.height }}" rx="3"><title>{{ band.label }}</title></rect>{% endfor %}
+    {% for tick in graph.y_ticks %}
+    <line class="grid" x1="{{ graph.left }}" x2="{{ graph.right }}" y1="{{ tick.y }}" y2="{{ tick.y }}"></line>
+    <text class="tick" x="{{ graph.left - 6 }}" y="{{ tick.y + 3.5 }}" text-anchor="end">{{ tick.label }}</text>
+    {% endfor %}
+    {% for tick in graph.x_ticks %}<text class="tick" x="{{ tick.x }}" y="{{ graph.bottom + 18 }}" text-anchor="{{ tick.anchor }}">{{ tick.label }}</text>{% endfor %}
+    {% if graph.guide %}<line class="guide" x1="{{ graph.left }}" x2="{{ graph.right }}" y1="{{ graph.guide }}" y2="{{ graph.guide }}"></line>{% endif %}
+    {% for line in graph.lines %}
+    <g class="series {{ line.css }}">
+      {% if line.area %}<path class="area" d="{{ line.area }}"></path>{% endif %}
+      <path class="stroke" d="{{ line.path }}"></path>
+      {% for point in line.points %}
+      <g class="point" data-readout="{{ point.title }}">
+        <circle class="hit" cx="{{ point.x }}" cy="{{ point.y }}" r="9"></circle>
+        {% if not graph.dense %}<circle class="dot" cx="{{ point.x }}" cy="{{ point.y }}" r="{{ 3.2 if line.points | length <= 60 else 1.8 }}"></circle>{% endif %}
+        <title>{{ point.title }}</title>
+      </g>
+      {% endfor %}
+    </g>
+    {% endfor %}
+    {% for bar in graph.bars %}
+    <g class="point bar{% if bar.met %} met{% endif %}" data-readout="{{ bar.title }}">
+      {% if bar.parts is defined %}
+      {% for part in bar.parts %}<rect class="{{ part.css }}" x="{{ bar.x }}" y="{{ part.y }}" width="{{ bar.width }}" height="{{ part.height }}"></rect>{% endfor %}
+      {% else %}
+      <rect class="bar-fill" x="{{ bar.x }}" y="{{ bar.y }}" width="{{ bar.width }}" height="{{ bar.height }}" rx="2"></rect>
+      {% endif %}
+      <rect class="hit" x="{{ bar.x - 2 }}" y="{{ graph.top }}" width="{{ bar.width + 4 }}" height="{{ graph.bottom - graph.top }}"></rect>
+      <title>{{ bar.title }}</title>
+    </g>
+    {% endfor %}
+  </svg>
+  <figcaption class="chart-readout" aria-live="polite" data-chart-readout>{% if graph.lines %}{{ graph.lines[0].points[-1].title }}{% elif graph.bars %}{{ graph.bars[-1].title }}{% endif %}</figcaption>
+</figure>
+{% endmacro %}

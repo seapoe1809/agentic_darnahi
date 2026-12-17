@@ -1,0 +1,300 @@
+{% extends 'base.html' %}
+{% block title %}Apple Health · Darnahi{% endblock %}
+{% block head %}{% if view.busy and tab == 'import' %}<meta http-equiv="refresh" content="5">{% endif %}{% endblock %}
+{% block main %}
+{% set job = view.job %}
+<a class="text-link" href="{{ url_for('home') }}">← Home</a>
+<h1><span aria-hidden="true">🍎</span> Apple Health</h1>
+<nav class="segmented section apple-tabs" aria-label="Apple Health sections">
+  {% for key, label in ah.TABS.items() %}
+  <a href="{{ url_for('applehealth_tracker', tab=key) }}"{% if key == tab %} aria-current="page"{% endif %}>{{ label }}</a>
+  {% endfor %}
+</nav>
+{% if view.busy and tab != 'import' %}<p class="notice" role="status">An import is running. <a href="{{ url_for('applehealth_tracker', tab='import') }}">See progress</a></p>{% endif %}
+
+{% from '_device_charts.html' import chart_svg %}
+
+{% macro empty_state() %}
+<section class="section panel stack">
+  <h2>No Apple Health data yet</h2>
+  <p>Import the export from your iPhone’s Health app to see your steps, heart, sleep, and workouts here.</p>
+  <a class="button primary" href="{{ url_for('applehealth_tracker', tab='import') }}">Import an export</a>
+</section>
+{% endmacro %}
+
+{% if tab == 'overview' %}
+{% if not view.metrics %}{{ empty_state() }}{% else %}
+<p class="chart-sub">Data through {{ view.anchor.strftime('%B %-d, %Y') }}{% if job and job.finished %} · imported {{ m.stamp(job.finished) }}{% endif %}</p>
+{% if view.cards %}
+<section class="section" aria-labelledby="cards-title">
+  <h2 id="cards-title" class="visually-hidden">Key numbers</h2>
+  <div class="stat-grid">
+    {% for card in view.cards %}
+    <a class="stat-card panel" href="{{ url_for('applehealth_tracker', tab='metrics', metric=card.metric) }}">
+      <span class="stat-label">{{ card.label }}</span>
+      <strong class="stat-value">{{ card.value }}</strong>
+      <span class="stat-caption">{{ card.caption }}</span>
+      {% if card.spark %}<svg class="spark" viewBox="0 0 120 32" aria-hidden="true"><path d="{{ card.spark }}"></path></svg>{% endif %}
+      {% if card.compare %}<span class="stat-caption">{{ card.compare }}</span>{% endif %}
+    </a>
+    {% endfor %}
+  </div>
+</section>
+{% endif %}
+{% if view.insights %}
+<section class="section" aria-labelledby="insights-title">
+  <h2 id="insights-title">Insights</h2>
+  <ul class="insight-list">{% for item in view.insights %}<li class="insight {{ item.tone }}">{{ item.text }}</li>{% endfor %}</ul>
+  <p class="fine-print">From your own Health data, not a diagnosis.</p>
+</section>
+{% endif %}
+<section class="section panel coach" id="coach" aria-labelledby="coach-title">
+  <div class="coach-head">
+    {% include 'darnabot_avatar.html' %}
+    <div><h2 id="coach-title">Darnabot summary</h2><p>A plain-language read of your recent trends.</p></div>
+  </div>
+  <form class="stack" method="post" action="{{ url_for('applehealth_tracker', tab='overview', _anchor='coach') }}" data-local-work>
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <input type="hidden" name="action" value="summarize">
+    <button class="primary" type="submit" data-local-progress="Darnabot is reading your trends…">Summarize my trends</button>
+    <p class="notice" role="status" data-local-status hidden></p>
+  </form>
+  {% if coach.reply %}<div class="coach-reply" role="status"><p class="note-body">{{ coach.reply }}</p>
+    {% if coach.offline %}<p class="fine-print">The local model wasn’t available, so this lists the insights above.</p>{% endif %}</div>{% endif %}
+</section>
+{% endif %}
+
+{% elif tab == 'metrics' %}
+{% if not view.metrics %}{{ empty_state() }}{% else %}
+{% set metric = view.selected %}
+<form class="section metric-picker" method="get" action="{{ url_for('applehealth_tracker') }}">
+  <input type="hidden" name="tab" value="metrics">
+  <input type="hidden" name="range" value="{{ view.period }}">
+  <label>Metric
+    <select name="metric" data-autosubmit>
+      {% for group, items in view.choices | groupby('group') %}
+      <optgroup label="{{ ah.GROUPS[group] }}">
+        {% for item in items %}<option value="{{ item.metric }}"{% if item.metric == metric.metric %} selected{% endif %}>{{ item.label }}</option>{% endfor %}
+      </optgroup>
+      {% endfor %}
+    </select>
+  </label>
+  <button type="submit" class="js-hidden">Show</button>
+</form>
+<section class="panel chart-card" aria-labelledby="chart-title">
+  <div class="chart-head">
+    <h2 id="chart-title">{{ metric.label }}</h2>
+    <p class="chart-sub">{{ 'Daily total' if metric.agg == 'sum' else 'Daily average' }}{% if metric.unit %} · {{ metric.unit }}{% endif %} · {{ metric.days }} day{{ 's' if metric.days != 1 }} of data</p>
+  </div>
+  <nav class="range-chips" aria-label="Time range">
+    {% for key, label in m.RANGE_CHIPS.items() %}
+    <a href="{{ url_for('applehealth_tracker', tab='metrics', metric=metric.metric, range=key) }}" aria-label="{{ m.RANGES[key][0] }}"{% if key == view.period %} aria-current="page"{% endif %}>{{ label }}</a>
+    {% endfor %}
+  </nav>
+  {% if view.graph %}
+  {{ chart_svg(view.graph, 'chart-title', metric.label ~ ' over ' ~ (m.RANGES[view.period][0] | lower) ~ '. Daily values are also listed below.') }}
+  {% if view.bands %}<ul class="chart-legend">{% for band in view.bands %}<li><span class="swatch {{ band[2] }}" aria-hidden="true"></span>{{ band[3] }}</li>{% endfor %}</ul>{% endif %}
+  {% else %}
+  <p class="chart-empty">No {{ metric.label | lower }} in this period. Try a longer range.</p>
+  {% endif %}
+</section>
+{% if view.stats %}
+{% set st = view.stats %}
+<section class="section" aria-labelledby="stats-title">
+  <h2 id="stats-title" class="visually-hidden">Summary</h2>
+  <dl class="stat-row">
+    <div><dt>Average</dt><dd>{{ ah.value_text(st.average, metric.unit, st.digits) }}</dd></div>
+    <div><dt>Lowest day</dt><dd>{{ ah.value_text(st.low, metric.unit, st.digits) }}</dd></div>
+    <div><dt>Highest day</dt><dd>{{ ah.value_text(st.high, metric.unit, st.digits) }}</dd></div>
+    <div><dt>Days</dt><dd>{{ st.days }}</dd></div>
+  </dl>
+</section>
+<section class="section" aria-labelledby="days-title">
+  <h2 id="days-title">Recent days</h2>
+  <table class="day-table">
+    <thead><tr><th scope="col">Day</th><th scope="col">{{ 'Total' if metric.agg == 'sum' else 'Average' }}</th></tr></thead>
+    <tbody>
+    {% for row in view.recent %}
+    <tr><th scope="row"><time datetime="{{ row.day.isoformat() }}">{{ row.day.strftime('%a, %b %-d, %Y') }}</time></th>
+      <td>{{ ah.value_text(row.value, metric.unit, st.digits) }}{% if row.low is not none and row.high is not none and row.samples > 1 %}<small>{{ ah.value_text(row.low, '', st.digits) }}–{{ ah.value_text(row.high, '', st.digits) }} · {{ row.samples }} readings</small>{% endif %}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</section>
+{% endif %}
+{% endif %}
+
+{% elif tab == 'sleep' %}
+<section class="panel chart-card" aria-labelledby="chart-title">
+  <div class="chart-head">
+    <h2 id="chart-title">Sleep</h2>
+    <p class="chart-sub">{% if view.nights %}{{ view.nights | length }} night{{ 's' if view.nights | length != 1 }} · through {{ view.nights[-1].night.strftime('%b %-d, %Y') }}{% else %}No sleep data imported{% endif %}</p>
+  </div>
+  <nav class="range-chips three" aria-label="Time range">
+    {% for key, (label, days) in ah.SLEEP_RANGES.items() %}
+    <a href="{{ url_for('applehealth_tracker', tab='sleep', range=key) }}" aria-label="{{ label }}"{% if key == view.period %} aria-current="page"{% endif %}>{{ key | upper }}</a>
+    {% endfor %}
+  </nav>
+  {% if view.graph %}
+  {{ chart_svg(view.graph, 'chart-title', 'Hours asleep each night, split by sleep stage, with a dashed line at 7 hours.') }}
+  <ul class="chart-legend">
+    {% for key, label in ah.STAGE_LABELS.items() %}<li><span class="swatch stage-{{ key }}" aria-hidden="true"></span>{{ label }}</li>{% endfor %}
+    <li><span class="swatch stage-in_bed" aria-hidden="true"></span>In bed</li>
+    <li><span class="swatch guide-swatch" aria-hidden="true"></span>7 hours</li>
+  </ul>
+  {% else %}
+  <p class="chart-empty">Sleep appears here when your export includes sleep from an Apple Watch, the iPhone’s Sleep schedule, or a sleep app.</p>
+  {% endif %}
+</section>
+{% if view.summary %}
+{% set sm = view.summary %}
+<section class="section" aria-labelledby="sleep-stats-title">
+  <h2 id="sleep-stats-title" class="visually-hidden">Sleep summary</h2>
+  <dl class="stat-row">
+    <div><dt>Average asleep</dt><dd>{{ sm.average }}</dd></div>
+    {% if sm.bedtime %}<div><dt>Typical bedtime</dt><dd>{{ sm.bedtime }}</dd></div>{% endif %}
+    {% if sm.wake %}<div><dt>Typical wake</dt><dd>{{ sm.wake }}</dd></div>{% endif %}
+    {% for key, share in sm.shares.items() %}<div><dt>{{ ah.STAGE_LABELS[key] }}</dt><dd>{{ share }}%</dd></div>{% endfor %}
+  </dl>
+</section>
+{% endif %}
+{% if view.insights %}
+<section class="section" aria-labelledby="insights-title">
+  <h2 id="insights-title">Insights</h2>
+  <ul class="insight-list">{% for item in view.insights %}<li class="insight {{ item.tone }}">{{ item.text }}</li>{% endfor %}</ul>
+  <p class="fine-print">Watch sleep stages are estimates, not a sleep study.</p>
+</section>
+{% endif %}
+
+{% elif tab == 'workouts' %}
+{% if view.chosen %}
+{% set w = view.chosen %}
+<section class="panel stack workout-detail" aria-labelledby="workout-title">
+  <a class="text-link" href="{{ url_for('applehealth_tracker', tab='workouts', range=view.period) }}">← All workouts</a>
+  <h2 id="workout-title">{{ w.activity }}</h2>
+  <p class="chart-sub">{{ m.stamp(w.start) }} · {{ w.source }}</p>
+  {% set route = ah.route_path(w.route_points, 340, 220) if w.route_points else None %}
+  {% if route %}
+  <svg class="route-map" viewBox="0 0 {{ route.width }} {{ route.height }}" role="img" aria-label="Route shape of this workout"><path d="{{ route.d }}"></path><circle class="route-start" cx="{{ route.start[0] }}" cy="{{ route.start[1] }}" r="5"></circle><circle class="route-end" cx="{{ route.end[0] }}" cy="{{ route.end[1] }}" r="5"></circle></svg>
+  <p class="fine-print">Route shape from the workout’s GPS. Green marks the start. No map is loaded, so your location never leaves this server.</p>
+  {% endif %}
+  <dl class="stat-row">
+    {% if w.minutes %}<div><dt>Duration</dt><dd>{{ ah.hours_text(w.minutes) if w.minutes >= 60 else m.fmt(w.minutes) ~ ' min' }}</dd></div>{% endif %}
+    {% set km = w.distance_km or w.route_km %}
+    {% if km %}<div><dt>Distance</dt><dd>{{ ah.distance_text(km, view.distance_unit) }}</dd></div>
+    {% set pace = ah.pace_text(w.minutes, km, view.distance_unit) %}
+    {% if pace %}<div><dt>Pace</dt><dd>{{ pace }}</dd></div>{% endif %}{% endif %}
+    {% if w.energy_kcal %}<div><dt>Active energy</dt><dd>{{ m.fmt(w.energy_kcal) }} kcal</dd></div>{% endif %}
+    {% if w.heart_rate %}<div><dt>Average heart rate</dt><dd>{{ m.fmt(w.heart_rate) }} bpm</dd></div>{% endif %}
+  </dl>
+</section>
+{% else %}
+<section class="panel chart-card" aria-labelledby="chart-title">
+  <div class="chart-head">
+    <h2 id="chart-title">Workouts</h2>
+    <p class="chart-sub">{% if view.count %}{{ view.count }} workout{{ 's' if view.count != 1 }} · latest {{ m.stamp(view.workouts[0].start) }}{% else %}No workouts imported{% endif %}</p>
+  </div>
+  <nav class="range-chips four" aria-label="Time range">
+    {% for key, (label, days) in ah.WORKOUT_RANGES.items() %}
+    <a href="{{ url_for('applehealth_tracker', tab='workouts', range=key) }}" aria-label="{{ label }}"{% if key == view.period %} aria-current="page"{% endif %}>{{ m.RANGE_CHIPS[key] }}</a>
+    {% endfor %}
+  </nav>
+  {% if view.weeks %}
+  {{ chart_svg(view.weeks, 'chart-title', 'Workout minutes per week for the last 12 weeks, with a dashed line at 150 minutes.') }}
+  <ul class="chart-legend"><li><span class="swatch bar-met" aria-hidden="true"></span>150 minutes or more</li><li><span class="swatch guide-swatch" aria-hidden="true"></span>150-minute weekly goal</li></ul>
+  {% endif %}
+</section>
+{% if view.totals %}
+<section class="section" aria-labelledby="totals-title">
+  <h2 id="totals-title">By activity</h2>
+  <ul class="record-list">
+    {% for activity, total in view.totals[:8] %}
+    <li class="reading-row day-row"><span class="reading-value">{{ activity }} <small>{{ total.count }} workout{{ 's' if total.count != 1 }}{% if total.km %} · {{ ah.distance_text(total.km, view.distance_unit) }}{% endif %}</small></span><time>{{ ah.hours_text(total.minutes) }}</time></li>
+    {% endfor %}
+  </ul>
+</section>
+<section class="section" aria-labelledby="list-title">
+  <h2 id="list-title">Recent workouts</h2>
+  <ul class="record-list">
+    {% for w in view.workouts %}
+    {% set thumb = ah.route_path(w.route_points, 72, 48, 4) if w.route_points else None %}
+    <li><a class="reading-row workout-row" href="{{ url_for('applehealth_tracker', tab='workouts', range=view.period, workout=w.id) }}">
+      {% if thumb %}<svg class="route-thumb" viewBox="0 0 72 48" aria-hidden="true"><path d="{{ thumb.d }}"></path></svg>{% else %}<span class="route-thumb none" aria-hidden="true">🏃</span>{% endif %}
+      <span class="reading-value">{{ w.activity }} <small>{{ m.fmt(w.minutes or 0) }} min{% if w.distance_km or w.route_km %} · {{ ah.distance_text(w.distance_km or w.route_km, view.distance_unit) }}{% endif %}</small></span>
+      <time datetime="{{ w.start.isoformat() }}">{{ m.stamp(w.start) }}</time>
+    </a></li>
+    {% endfor %}
+  </ul>
+  {% if view.count > view.workouts | length %}<p class="fine-print">Showing the latest {{ view.workouts | length }}.</p>{% endif %}
+</section>
+{% endif %}
+{% endif %}
+
+{% else %}
+{% if job %}
+<section class="section panel stack" aria-labelledby="status-title" role="status">
+  <h2 id="status-title">{% if view.busy %}Importing…{% elif job.state == 'failed' %}Import failed{% else %}Last import{% endif %}</h2>
+  {% if view.busy %}
+  <p>{{ job.filename }} · {% if job.state == 'queued' %}waiting to start{% else %}{{ '{:,}'.format(job.progress) }} records read{% endif %}</p>
+  <progress aria-label="Import progress"></progress>
+  <p class="fine-print">Large exports take a few minutes. You can leave this page; the import keeps running.</p>
+  {% elif job.state == 'failed' %}
+  <p class="notice error">{{ job.message }}</p>
+  {% else %}
+  {% set d = job.details %}
+  <p>{{ job.filename }} · imported {{ m.stamp(job.finished) }}</p>
+  <ul class="import-facts">
+    <li><strong>{{ '{:,}'.format(d.records or 0) }}</strong> records</li>
+    <li><strong>{{ d.metrics }}</strong> kinds of data</li>
+    <li><strong>{{ d.nights }}</strong> nights of sleep</li>
+    <li><strong>{{ d.workouts }}</strong> workout{{ 's' if d.workouts != 1 }}{% if d.routes %} ({{ d.routes }} with routes){% endif %}</li>
+  </ul>
+  {% if d.first %}<p class="fine-print">From {{ d.first }} to {{ d.last }}, from {{ d.sources }} app{{ 's' if d.sources != 1 }} and device{{ 's' if d.sources != 1 }}.</p>{% endif %}
+  {% if job.message %}<p class="insight watch">{{ job.message }}</p>{% endif %}
+  {% if d.clinical_files %}
+  <p class="insight good">{{ d.clinical }} health record{{ 's' if d.clinical != 1 }} from providers {{ 'were' if d.clinical != 1 else 'was' }} added to Records as {{ d.clinical_files }} file{{ 's' if d.clinical_files != 1 }} by year{% if d.clinical_added %}, and {{ d.clinical_added }} {{ 'are' if d.clinical_added != 1 else 'is' }} being analyzed{% else %}; nothing changed since the last import{% endif %}. <a href="{{ url_for('dicom_files') }}">Open Records</a></p>
+  {% elif d.clinical %}<p class="fine-print">Your export has {{ d.clinical }} health records from providers. Import again with “Add health records from providers” checked to add them to Records.</p>{% endif %}
+  {% endif %}
+</section>
+{% endif %}
+<section class="section panel stack" aria-labelledby="upload-title">
+  <h2 id="upload-title">{{ 'Import a newer export' if job and job.state == 'ready' else 'Import your Apple Health data' }}</h2>
+  <form class="stack" method="post" action="{{ url_for('applehealth_tracker', tab='import') }}" enctype="multipart/form-data" data-local-work>
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <input type="hidden" name="action" value="upload">
+    <label>Export file (export.zip)
+      <input type="file" name="export" accept=".zip,.xml,application/zip,text/xml" required{% if view.busy %} disabled{% endif %}>
+    </label>
+    <label class="choice"><input type="checkbox" name="routes" value="1" checked> Include workout routes (GPS shapes)</label>
+    <label class="choice"><input type="checkbox" name="clinical" value="1" checked> Add health records from providers to Records and analyze them</label>
+    <button class="primary" type="submit" data-local-progress="Uploading your export…"{% if view.busy %} disabled{% endif %}>Upload and import</button>
+    <p class="notice" role="status" data-local-status hidden></p>
+  </form>
+  <p class="fine-print">A new import replaces the data from the last one. The export is read on this server, reduced to daily numbers, and then deleted. Provider records become text files in Records, one per year, and stay there until you delete them. Nothing is sent anywhere.</p>
+</section>
+<section class="section" aria-labelledby="how-title">
+  <h2 id="how-title">How to export from your iPhone</h2>
+  <ol class="step-list">
+    <li>Open the <strong>Health</strong> app and tap your picture or initials at the top right.</li>
+    <li>Tap <strong>Export All Health Data</strong>, then <strong>Export</strong>. It can take a few minutes.</li>
+    <li>Save the zip to Files, or AirDrop it to your computer, then upload <strong>export.zip</strong> above.</li>
+  </ol>
+  <p class="fine-print">If the iPhone says it could not export, set Auto-Lock to Never in Settings › Display &amp; Brightness and try again. A broken export is common; just export again.</p>
+</section>
+{% if job and not view.busy %}
+<form class="section" method="post" action="{{ url_for('applehealth_tracker', tab='import') }}">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <input type="hidden" name="action" value="delete">
+  <button type="submit" data-confirm="Delete all imported Apple Health data from this account?">Delete imported data</button>
+</form>
+{% endif %}
+<p class="fine-print">Inspired by <a href="https://github.com/k0rventen/apple-health-grafana">apple-health-grafana</a> by k0rventen, rebuilt to run inside Darnahi without Docker, InfluxDB, or Grafana.</p>
+{% endif %}
+
+<form class="section" method="post" action="{{ url_for('applehealth_tracker') }}">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <input type="hidden" name="action" value="disable">
+  <button type="submit">Remove from Home</button>
+  <p class="fine-print">Your imported data stays saved and returns if you add the module again.</p>
+</form>
+{% endblock %}

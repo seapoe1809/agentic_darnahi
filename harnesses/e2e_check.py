@@ -60,7 +60,11 @@ PHONE_PAGES = ['/', '/summary/', '/ask', '/upload', '/share', '/chart', '/notes/
                '/modules/measurements?kind=bp', '/modules/measurements?kind=glucose', '/modules/ibs?tab=food',
                '/modules/ibs?tab=symptoms', '/modules/ibs?tab=checker', '/modules/anxiety?tab=track',
                '/modules/anxiety?tab=gad7', '/modules/anxiety?tab=tools', '/modules/anxiety?tab=learn',
-               '/modules/strep?tab=check', '/modules/strep?tab=track', '/modules/strep?tab=learn']
+               '/modules/strep?tab=check', '/modules/strep?tab=track', '/modules/strep?tab=learn',
+               '/modules/applehealth?tab=overview', '/modules/applehealth?tab=metrics', '/modules/applehealth?tab=sleep',
+               '/modules/applehealth?tab=workouts', '/modules/applehealth?tab=import', '/modules/fitbit?tab=overview',
+               '/modules/fitbit?tab=activity', '/modules/fitbit?tab=heart', '/modules/fitbit?tab=sleep',
+               '/modules/fitbit?tab=trends', '/modules/fitbit?tab=import']
 
 
 class Report:
@@ -675,6 +679,110 @@ def check_all(instance, report, args):
         stolen = second.post('/modules/strep?tab=track', data={'action': 'delete', 'id': entry})
         assert stolen.status_code == 404, f'Second account could delete an ADMIN entry ({stolen.status_code}).'
     report.run('modules: strep throat module per account', strep_module)
+
+    def apple_health_module():
+        from apple_health_sample import build
+
+        enable = admin.post('/execute_script', data={'module': 'Applehealth'}, page='/install?app_name_file=Applehealth')
+        assert enable.status_code == 303 and 'See steps, heart, sleep, and workouts' in admin.client.get('/').text, \
+            'Adding Apple Health did not put it on Home.'
+        bad = admin.post('/modules/applehealth?tab=import', data={'action': 'upload'},
+                         files={'export': ('notes.txt', b'hello')}, page='/modules/applehealth?tab=import')
+        assert bad.status_code == 400, f'A text file was accepted as an export ({bad.status_code}).'
+        sample = instance.root / 'export.zip'
+        build(sample, days=30)
+
+        def import_sample():
+            with sample.open('rb') as handle:
+                sent = admin.post('/modules/applehealth?tab=import', data={'action': 'upload', 'routes': '1', 'clinical': '1'},
+                                  files={'export': ('export.zip', handle, 'application/zip')}, page='/modules/applehealth?tab=import')
+            assert sent.status_code == 303, f'Uploading the export returned {sent.status_code}.'
+            deadline = time.monotonic() + 120
+            while time.monotonic() < deadline:
+                state = instance.query('SELECT state, message FROM apple_health_import')[0]
+                if state[0] in ('ready', 'failed'):
+                    break
+                time.sleep(1)
+            assert state[0] == 'ready', f'The import did not finish: {state}'
+        import_sample()
+        assert not list((instance.root / 'instance' / 'apple_health').glob('*.export')), 'The uploaded export was kept.'
+        overview = admin.client.get('/modules/applehealth').text
+        assert '8,000' in overview and '97%' in overview, 'Steps were double counted or blood oxygen was wrong.'
+        weight = admin.client.get('/modules/applehealth?tab=metrics&metric=BodyMass&range=all').text
+        assert '154.3 lb' in weight, 'Weight did not keep the export unit.'
+        pressure = admin.client.get('/modules/applehealth?tab=metrics&metric=BloodPressureSystolic').text
+        assert '118 mmHg' in pressure, 'Blood pressure inside correlations was not read.'
+        sleep = admin.client.get('/modules/applehealth?tab=sleep').text
+        assert 'stage-deep' in sleep and '6 h 30 min' in sleep, 'Sleep stages were not charted.'
+        workouts = admin.client.get('/modules/applehealth?tab=workouts').text
+        assert 'route-thumb' in workouts and 'Running' in workouts, 'The workout route was not linked.'
+        workout = re.search(r'workout=(\d+)', workouts).group(1)
+        detail = admin.client.get(f'/modules/applehealth?tab=workouts&workout={workout}').text
+        assert '3.1 mi' in detail and 'route-map' in detail, 'Workout detail is missing distance or route.'
+        clinical = instance.root / 'records' / 'Health_files' / 'summary' / 'apple_health_records'
+        files = sorted(path.name for path in clinical.glob('*.txt'))
+        assert files == [f'provider_records_{year}.txt' for year in (2019, 2021, 2024, 2025)], f'Provider records: {files}'
+        latest = (clinical / 'provider_records_2025.txt').read_text()
+        assert 'Hemoglobin A1c 7.2 % (High)' in latest and 'Metformin' in latest, 'Provider records were not readable.'
+        assert 'MRN-000-SECRET' not in ''.join(path.read_text() for path in clinical.glob('*.txt')), 'Patient identifiers were copied.'
+        names = [f'apple_health_records/{name}' for name in files]
+        states = wait_for_analysis(instance, names, 600)
+        assert all(states.get(name) == 'ready' for name in names), f'Provider records were not analyzed: {states}'
+        assert 'are being analyzed' in admin.client.get('/modules/applehealth?tab=import').text, 'Import page did not report the records.'
+        second.post('/execute_script', data={'module': 'Applehealth'}, page='/install?app_name_file=Applehealth')
+        assert not (instance.root / 'records' / 'Health_files_synthetic-two').exists() or not list(
+            (instance.root / 'records').glob('Health_files_*/summary/apple_health_records/*')), 'Records went to another account.'
+        other = second.client.get('/modules/applehealth?tab=metrics&metric=BodyMass').text
+        assert '154.3' not in other, 'Second account saw ADMIN Apple Health data.'
+        assert second.client.get(f'/modules/applehealth?tab=workouts&workout={workout}').status_code == 404, \
+            'Second account could open an ADMIN workout.'
+        gone = admin.post('/modules/applehealth?tab=import', data={'action': 'delete'}, page='/modules/applehealth?tab=import')
+        assert gone.status_code == 303 and not instance.query('SELECT 1 FROM apple_health_day'), 'Deleting did not remove the data.'
+        import_sample()  # leave data in place for the phone layout checks
+        assert 'nothing changed since the last import' in admin.client.get('/modules/applehealth?tab=import').text, \
+            'Re-importing the same export analyzed the provider records again.'
+        sample.unlink()
+    report.run('modules: Apple Health import per account', apple_health_module)
+
+    def fitbit_module():
+        from fitbit_sample import build
+
+        enable = admin.post('/execute_script', data={'module': 'Fitbit'}, page='/install?app_name_file=Fitbit')
+        assert enable.status_code == 303 and 'step heatmaps, sleep patterns' in admin.client.get('/').text, \
+            'Adding Fitbit did not put it on Home.'
+        bad = admin.post('/modules/fitbit?tab=import', data={'action': 'upload'},
+                         files={'export': ('notes.zip', b'not a zip')}, page='/modules/fitbit?tab=import')
+        assert bad.status_code == 400, f'A non-zip file was accepted ({bad.status_code}).'
+        sample = instance.root / 'takeout.zip'
+        build(sample, days=30)
+        with sample.open('rb') as handle:
+            sent = admin.post('/modules/fitbit?tab=import', data={'action': 'upload'},
+                              files={'export': ('takeout-20261217.zip', handle, 'application/zip')}, page='/modules/fitbit?tab=import')
+        assert sent.status_code == 303, f'Uploading the Takeout zip returned {sent.status_code}.'
+        deadline = time.monotonic() + 120
+        while time.monotonic() < deadline:
+            state = instance.query('SELECT state, message FROM fitbit_import')[0]
+            if state[0] in ('ready', 'failed'):
+                break
+            time.sleep(1)
+        assert state[0] == 'ready', f'The Fitbit import did not finish: {state}'
+        sample.unlink()
+        assert not list((instance.root / 'instance' / 'fitbit').glob('*.zip')), 'The uploaded zip was kept.'
+        overview = admin.client.get('/modules/fitbit').text
+        for text in ('8,000 steps', '58 bpm', '42.5 ms', '96.4%', '154.3 lb', '82 points'):
+            assert text in overview, f'Overview is missing {text!r}.'
+        activity = admin.client.get('/modules/fitbit?tab=activity').text
+        assert 'Busiest hour: 7 AM' in activity, 'UTC step times were not shifted to the profile time zone.'
+        assert 'heat-5' in activity and 'int-high' in activity and '3.1 mi' in activity, 'Activity charts are incomplete.'
+        heart = admin.client.get('/modules/fitbit?tab=heart').text
+        assert 'line-heart' in heart and '110 bpm' in heart, 'Heart rate through the day was not charted.'
+        sleep = admin.client.get('/modules/fitbit?tab=sleep').text
+        assert 'stage-rem' in sleep and '11:00 PM' in sleep and '6 h 30 min' in sleep, 'Sleep timeline is incomplete.'
+        assert admin.client.get('/modules/fitbit?tab=heart&day=nonsense').status_code == 404, 'A bad day was accepted.'
+        second.post('/execute_script', data={'module': 'Fitbit'}, page='/install?app_name_file=Fitbit')
+        assert '154.3' not in second.client.get('/modules/fitbit?tab=trends&metric=BodyMass').text, \
+            'Second account saw ADMIN Fitbit data.'
+    report.run('modules: Fitbit import per account', fitbit_module)
 
     def traversal():
         for path in ('/summary/..%2f..%2finstance%2fusers.db', '/summary/../instance/users.db',
