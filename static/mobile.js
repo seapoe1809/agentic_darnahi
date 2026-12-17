@@ -315,3 +315,53 @@ if (assistantAvatar) {
   media.addEventListener('change', update);
   update();
 }
+
+// Measurement tracker: default the reading time to this device's clock, and read out tapped points.
+for (const input of document.querySelectorAll('input[type="datetime-local"][data-now]')) {
+  if (input.closest('form')?.querySelector('[name="value"]')?.value) continue;
+  const now = new Date();
+  now.setMinutes(now.getMinutes() - now.getTimezoneOffset());
+  input.value = now.toISOString().slice(0, 16);
+}
+for (const figure of document.querySelectorAll('.measure-figure')) {
+  const readout = figure.querySelector('[data-chart-readout]');
+  figure.addEventListener('click', event => {
+    const point = event.target.closest('.point');
+    if (!point || !readout) return;
+    figure.querySelector('.point.selected')?.classList.remove('selected');
+    point.classList.add('selected');
+    readout.textContent = point.dataset.readout;
+  });
+}
+for (const button of document.querySelectorAll('button[data-confirm]')) {
+  button.addEventListener('click', event => {
+    if (!window.confirm(button.dataset.confirm)) event.preventDefault();
+  });
+}
+
+// One-minute exercise timers.
+for (const button of document.querySelectorAll('button[data-timer]')) {
+  const readout = button.parentElement.querySelector('[data-timer-readout]');
+  let timer = null;
+  button.addEventListener('click', () => {
+    if (timer) {
+      clearInterval(timer);
+      timer = null;
+      button.textContent = 'Start 1 minute';
+      readout.textContent = '';
+      return;
+    }
+    let left = Number(button.dataset.timer);
+    button.textContent = 'Stop';
+    readout.textContent = `${left} s`;
+    timer = setInterval(() => {
+      left -= 1;
+      readout.textContent = left > 0 ? `${left} s` : 'Well done.';
+      if (left <= 0) {
+        clearInterval(timer);
+        timer = null;
+        button.textContent = 'Start again';
+      }
+    }, 1000);
+  });
+}

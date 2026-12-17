@@ -1,0 +1,262 @@
+{% extends 'base.html' %}
+{% macro bristol_icon(n) -%}
+<svg class="bristol-icon" viewBox="0 0 44 28" aria-hidden="true">
+  {%- if n == 1 %}<circle cx="8" cy="12" r="4"/><circle cx="19" cy="18" r="4.5"/><circle cx="29" cy="10" r="4"/><circle cx="37" cy="19" r="3.5"/>
+  {%- elif n == 2 %}<circle cx="9" cy="14" r="5.5"/><circle cx="17" cy="12.5" r="6"/><circle cx="26" cy="14.5" r="6"/><circle cx="35" cy="13" r="5.5"/>
+  {%- elif n == 3 %}<rect x="3" y="8" width="38" height="12" rx="6"/><path class="crack" d="M13 8v4M22 20v-4M30 8v3.5"/>
+  {%- elif n == 4 %}<path class="snake" d="M5 18c6-9 12-9 17-4s11 5 17-4"/>
+  {%- elif n == 5 %}<ellipse cx="9" cy="16" rx="6" ry="5"/><ellipse cx="22" cy="11" rx="6.5" ry="5"/><ellipse cx="35" cy="17" rx="6" ry="5"/>
+  {%- elif n == 6 %}<path d="M6 19c-3-4 1-8 5-7 0-4 6-6 9-3 3-4 10-3 11 2 5-1 9 4 6 8-1 3-5 4-8 3-3 3-9 3-12 0-4 2-9 0-11-3z"/>
+  {%- else %}<ellipse cx="22" cy="20" rx="17" ry="4.5"/><path d="M14 4c2 3 3 5 3 6.5a3 3 0 0 1-6 0C11 9 12 7 14 4zM30 6c1.6 2.4 2.4 4 2.4 5.2a2.4 2.4 0 0 1-4.8 0c0-1.2.8-2.8 2.4-5.2z"/>
+  {%- endif %}
+</svg>
+{%- endmacro %}
+{% block title %}IBS tracker · Darnahi{% endblock %}
+{% block main %}
+<a class="text-link" href="{{ url_for('home') }}">← Home</a>
+<h1>IBS tracker</h1>
+<nav class="segmented section" aria-label="IBS tracker sections">
+  {% for key, label in ibs.TABS.items() %}
+  <a href="{{ url_for('ibs_tracker', tab=key, range=period) }}"{% if key == tab %} aria-current="page"{% endif %}>{{ label }}</a>
+  {% endfor %}
+</nav>
+
+{% if tab in ('food', 'symptoms') %}
+<section class="panel chart-card" aria-labelledby="chart-title">
+  <div class="chart-head">
+    <h2 id="chart-title">{{ 'Food log' if tab == 'food' else 'Symptoms and bowel movements' }}</h2>
+    <p class="chart-sub">{% if entries %}{{ entries | length }} entr{{ 'ies' if entries | length != 1 else 'y' }} · latest {{ m.stamp(entries[0].taken) }}{% else %}Nothing logged in this period{% endif %}</p>
+  </div>
+  <details class="add-reading"{% if add_open %} open{% endif %}>
+    <summary class="add-button" aria-label="{{ 'Log food or a drink' if tab == 'food' else 'Log a bowel movement or symptoms' }}" title="Add"><span aria-hidden="true">+</span></summary>
+    <form class="stack add-form" method="post" action="{{ url_for('ibs_tracker', tab=tab, range=period, view=view) }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <input type="hidden" name="action" value="{{ 'food' if tab == 'food' else 'symptom' }}">
+      <label>Date and time
+        <input type="datetime-local" name="taken" value="{{ values.taken }}" required data-now>
+      </label>
+      {% if tab == 'food' %}
+      <fieldset class="choice-chips meal-chips">
+        <legend>Meal</legend>
+        {% for key, (label, icon) in ibs.MEALS.items() %}
+        <label><input type="radio" name="meal" value="{{ key }}"{% if values.meal == key %} checked{% endif %} required><span class="chip-icon" aria-hidden="true">{{ icon }}</span><span>{{ label }}</span></label>
+        {% endfor %}
+      </fieldset>
+      <label>What exactly was it?
+        <textarea name="food" rows="2" maxlength="300" required placeholder="For example: toast with butter, 2 eggs, coffee with milk">{{ values.food }}</textarea>
+      </label>
+      {% else %}
+      <div class="chip-head"><span id="stool-label">Stool type</span>
+        <details class="info-pop">
+            <summary aria-label="About the Bristol stool scale">i</summary>
+            <div class="info-body">
+              <p><strong>Bristol stool scale.</strong> Types 3 and 4 are the usual, easy-to-pass stools. Types 1–2 point toward constipation and 6–7 toward diarrhea.</p>
+              <ol class="bristol-key">
+                {% for n, (shape, meaning) in ibs.BRISTOL.items() %}<li>{{ bristol_icon(n) }}<span><strong>Type {{ n }}</strong> {{ shape }} · {{ meaning | lower }}</span></li>{% endfor %}
+              </ol>
+            </div>
+          </details>
+      </div>
+      <fieldset class="choice-chips bristol-chips" aria-labelledby="stool-label">
+        {% for n, (shape, meaning) in ibs.BRISTOL.items() %}
+        <label title="{{ shape }}"><input type="radio" name="bristol" value="{{ n }}"{% if values.bristol == n %} checked{% endif %}>{{ bristol_icon(n) }}<span>{{ n }}</span><span class="visually-hidden">{{ shape }}</span></label>
+        {% endfor %}
+        <label class="wide"><input type="radio" name="bristol" value=""{% if not values.bristol %} checked{% endif %}><span>No bowel movement</span></label>
+      </fieldset>
+      <label class="choice"><input type="checkbox" name="urgency" value="1"{% if values.urgency %} checked{% endif %}> Urgent (had to rush)</label>
+      <fieldset class="choice-chips symptom-chips">
+        <legend>Other symptoms</legend>
+        {% for key, (label, icon) in ibs.SYMPTOMS.items() %}
+        <label><input type="checkbox" name="symptoms" value="{{ key }}"{% if key in values.symptoms %} checked{% endif %}><span class="chip-icon" aria-hidden="true">{{ icon }}</span><span>{{ label }}</span></label>
+        {% endfor %}
+      </fieldset>
+      <label>How bad overall?
+        <select name="severity">
+          <option value="">Not rated</option>
+          {% for n in range(11) %}<option value="{{ n }}"{% if values.severity == n %} selected{% endif %}>{{ n }}{{ ' · none' if n == 0 else ' · mild' if n <= 3 else ' · moderate' if n <= 6 else ' · severe' }}</option>{% endfor %}
+        </select>
+      </label>
+      {% endif %}
+      <label>Note <small>(optional)</small>
+        <textarea name="note" rows="2" maxlength="1000" placeholder="{{ 'Where you ate, portion size, how you felt' if tab == 'food' else 'Anything else worth remembering' }}">{{ values.note }}</textarea>
+      </label>
+      <button class="primary" type="submit">Save</button>
+    </form>
+  </details>
+
+  {% if tab == 'symptoms' %}
+  <nav class="range-chips two" aria-label="Chart">
+    <a href="{{ url_for('ibs_tracker', tab=tab, range=period, view='stool') }}"{% if view == 'stool' %} aria-current="page"{% endif %}>Stool type</a>
+    <a href="{{ url_for('ibs_tracker', tab=tab, range=period, view='severity') }}"{% if view == 'severity' %} aria-current="page"{% endif %}>Severity</a>
+  </nav>
+  {% endif %}
+  <nav class="range-chips" aria-label="Time range">
+    {% for key, label in m.RANGE_CHIPS.items() %}
+    <a href="{{ url_for('ibs_tracker', tab=tab, range=key, view=view) }}" aria-label="{{ m.RANGES[key][0] }}"{% if key == period %} aria-current="page"{% endif %}>{{ label }}</a>
+    {% endfor %}
+  </nav>
+
+  {% if graph %}
+  <figure class="measure-figure">
+    <svg class="measure-chart" viewBox="0 0 {{ graph.width }} {{ graph.height }}" role="img" aria-labelledby="chart-title chart-desc">
+      <desc id="chart-desc">{% if tab == 'food' %}Meals by time of day; meals with a high-FODMAP food are ringed.{% else %}{{ 'Stool type' if view == 'stool' else 'Symptom severity' }} over {{ m.RANGES[period][0] | lower }}, with the usual range shaded green.{% endif %} Each entry is also listed below.</desc>
+      {% for band in graph.bands %}
+      <rect class="{{ band.css }}" x="{{ graph.left }}" y="{{ band.y }}" width="{{ graph.right - graph.left }}" height="{{ band.height }}" rx="3"><title>{{ band.label }}</title></rect>
+      {% endfor %}
+      {% for tick in graph.y_ticks %}
+      <line class="grid" x1="{{ graph.left }}" x2="{{ graph.right }}" y1="{{ tick.y }}" y2="{{ tick.y }}"></line>
+      <text class="tick" x="{{ graph.left - 6 }}" y="{{ tick.y + 3.5 }}" text-anchor="end">{{ tick.label }}</text>
+      {% endfor %}
+      {% for tick in graph.x_ticks %}
+      <text class="tick" x="{{ tick.x }}" y="{{ graph.bottom + 18 }}" text-anchor="{{ tick.anchor }}">{{ tick.label }}</text>
+      {% endfor %}
+      {% for line in graph.lines %}
+      <g class="series {{ line.css }}">
+        <linearGradient id="fill-{{ loop.index }}" x1="0" x2="0" y1="0" y2="1">
+          <stop offset="0" stop-color="currentColor" stop-opacity=".22"></stop>
+          <stop offset="1" stop-color="currentColor" stop-opacity="0"></stop>
+        </linearGradient>
+        {% if line.area %}<path class="area" d="{{ line.area }}" fill="url(#fill-{{ loop.index }})"></path>{% endif %}
+        <path class="stroke" d="{{ line.path }}"></path>
+        {% for point in line.points %}
+        <g class="point" data-readout="{{ point.title }}">
+          <circle class="hit" cx="{{ point.x }}" cy="{{ point.y }}" r="11"></circle>
+          {% if point.icon %}
+          <circle class="icon-ring" cx="{{ point.x }}" cy="{{ point.y }}" r="9"></circle>
+          <text class="icon" x="{{ point.x }}" y="{{ point.y + 4 }}" text-anchor="middle">{{ point.icon }}</text>
+          {% else %}
+          <circle class="dot" cx="{{ point.x }}" cy="{{ point.y }}" r="3.6"></circle>
+          {% endif %}
+          <title>{{ point.title }}</title>
+        </g>
+        {% endfor %}
+      </g>
+      {% endfor %}
+    </svg>
+    <figcaption class="chart-readout" aria-live="polite" data-chart-readout>{{ graph.lines[-1].points[-1].title }}</figcaption>
+  </figure>
+  <ul class="chart-legend">
+    {% if tab == 'food' %}
+    <li><span class="swatch ring-low" aria-hidden="true"></span>Low or not in the FODMAP list</li>
+    <li><span class="swatch ring-high" aria-hidden="true"></span>Contains a high-FODMAP food</li>
+    {% endif %}
+    {% for band in bands %}<li><span class="swatch {{ band[2] }}" aria-hidden="true"></span>{{ band[3] }}</li>{% endfor %}
+  </ul>
+  {% else %}
+  <p class="chart-empty">Tap <strong>+</strong> to {{ 'log a meal or drink' if tab == 'food' else 'log a bowel movement or symptoms' }}{% if tab == 'symptoms' and view == 'severity' %}, and rate how bad it was{% endif %}.</p>
+  {% endif %}
+</section>
+
+{% if insights %}
+<section class="section" aria-labelledby="insights-title">
+  <h2 id="insights-title">Insights</h2>
+  <ul class="insight-list">
+    {% for item in insights %}<li class="insight {{ item.tone }}">{{ item.text }}</li>{% endfor %}
+  </ul>
+  <p class="fine-print">Patterns in your own log, not a diagnosis. Share them with your clinician or dietitian.</p>
+</section>
+{% endif %}
+
+{% if entries %}
+<section class="section" aria-labelledby="entries-title">
+  <h2 id="entries-title">{{ 'Meals and drinks' if tab == 'food' else 'Entries' }}</h2>
+  <ul class="record-list">
+    {% for entry in entries %}
+    <li class="reading-row ibs-row">
+      <span class="reading-value">
+        {% if tab == 'food' %}
+        <span class="entry-title"><span class="row-icon" aria-hidden="true">{{ ibs.MEALS[entry.meal][1] }}</span>{{ ibs.MEALS[entry.meal][0] }}</span>
+        <span class="entry-food">{{ entry.food }}</span>
+        {% set flags = ibs.food_flags(entry.food) %}
+        {% if flags %}<small class="fodmap-flag">High FODMAP: {{ flags | join(', ') }}</small>{% endif %}
+        {% else %}
+        <span class="entry-title">{% if entry.bristol %}<span class="row-bristol">{{ bristol_icon(entry.bristol) }}</span>Type {{ entry.bristol }}{% if entry.urgency %} · urgent{% endif %}{% else %}Symptoms{% endif %}</span>
+        {% if entry.severity is not none %}<small>· severity {{ entry.severity }}/10</small>{% endif %}
+        {% if entry.symptom_keys %}<small class="symptom-line">{% for key in entry.symptom_keys %}<span aria-hidden="true">{{ ibs.SYMPTOMS[key][1] }}</span> {{ ibs.SYMPTOMS[key][0] }}{{ ', ' if not loop.last }}{% endfor %}</small>{% endif %}
+        {% endif %}
+        {% if entry.note %}<small class="entry-note">{{ entry.note }}</small>{% endif %}
+      </span>
+      <time datetime="{{ entry.taken.isoformat() }}">{{ m.stamp(entry.taken) }}</time>
+      <form method="post" action="{{ url_for('ibs_tracker', tab=tab, range=period, view=view) }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <input type="hidden" name="action" value="delete">
+        <input type="hidden" name="id" value="{{ entry.id }}">
+        <button class="delete-reading" type="submit" aria-label="Delete entry from {{ m.stamp(entry.taken) }}" data-confirm="Delete this entry?">×</button>
+      </form>
+    </li>
+    {% endfor %}
+  </ul>
+</section>
+{% endif %}
+
+{% else %}
+<section class="section panel coach" id="coach" aria-labelledby="coach-title">
+  <div class="coach-head">
+    {% include 'darnabot_avatar.html' %}
+    <div>
+      <h2 id="coach-title">Darnabot food checker</h2>
+      <p>Ask whether a food is high or low FODMAP, how much is a safe serving, or what to swap it for.</p>
+    </div>
+  </div>
+  <form class="stack" method="post" action="{{ url_for('ibs_tracker', tab='checker', _anchor='coach') }}" data-local-work>
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <input type="hidden" name="action" value="ask">
+    <label>Your question
+      <textarea name="question" rows="2" maxlength="300" required placeholder="For example: can I eat garlic bread or hummus?">{{ coach.question }}</textarea>
+    </label>
+    <button class="primary" type="submit" data-local-progress="Darnabot is checking the FODMAP list…">Ask Darnabot</button>
+    <p class="notice" role="status" data-local-status hidden></p>
+  </form>
+  {% if coach.reply %}
+  <div class="coach-reply" role="status">
+    <h3>Darnabot’s answer</h3>
+    <p class="note-body">{{ coach.reply }}</p>
+    {% if coach.offline %}<p class="fine-print">The local model wasn’t available, so this comes straight from the FODMAP list.</p>{% endif %}
+  </div>
+  {% endif %}
+  <details>
+    <summary>High-FODMAP foods by category</summary>
+    {% for category, foods in ibs.fodmap_foods() | selectattr('fodmap', 'equalto', 'high') | groupby('category') %}
+    <h3 class="gi-heading">{{ category }}</h3>
+    <p class="fodmap-names">{{ foods | map(attribute='name') | join(' · ') }}</p>
+    {% endfor %}
+  </details>
+</section>
+
+<section class="section" aria-labelledby="tips-title">
+  <h2 id="tips-title">Tips</h2>
+  <ul class="insight-list">
+    {% for tip in ibs.TIPS %}<li class="insight tip">{{ tip }}</li>{% endfor %}
+    <li class="insight alert">See a clinician soon for blood in your stool, weight loss you can’t explain, symptoms that wake you at night, or new symptoms after age 50.</li>
+  </ul>
+</section>
+
+<section class="section" aria-labelledby="exercise-title">
+  <h2 id="exercise-title">Calming exercises (1 minute)</h2>
+  <p>Stress and the gut are linked. These short exercises can ease cramping and urgency.</p>
+  <div class="exercise-grid">
+    {% for exercise in ibs.EXERCISES %}
+    <article class="panel exercise" data-exercise>
+      <img src="{{ url_for('ibs_media', name=exercise.image) }}" alt="" loading="lazy" width="200" height="200">
+      <div class="stack">
+        <h3>{{ exercise.title }}</h3>
+        <ol>{% for step in exercise.steps %}<li>{{ step }}</li>{% endfor %}</ol>
+        <div class="actions">
+          <button type="button" data-timer="{{ exercise.seconds }}">Start 1 minute</button>
+          <span class="timer-readout" aria-live="polite" data-timer-readout></span>
+        </div>
+      </div>
+    </article>
+    {% endfor %}
+  </div>
+  <p class="fine-print">More: <a href="https://www.monashfodmap.com/about-fodmap-and-ibs/high-and-low-fodmap-foods/">Monash FODMAP</a> · <a href="https://www.nhs.uk/conditions/irritable-bowel-syndrome-ibs/diet-lifestyle-and-medicines/">NHS IBS diet and lifestyle</a> · <a href="https://www.uclahealth.org/programs/uclamindful/free-guided-meditations/guided-meditations">UCLA guided meditations</a></p>
+</section>
+{% endif %}
+
+<form class="section" method="post" action="{{ url_for('ibs_tracker') }}">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <input type="hidden" name="action" value="disable">
+  <button type="submit">Remove from Home</button>
+  <p class="fine-print">Your entries stay saved and return if you add the tracker again.</p>
+</form>
+{% endblock %}

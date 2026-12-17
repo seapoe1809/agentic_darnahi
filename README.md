@@ -2,7 +2,39 @@
 
 <img src="https://github.com/seapoe1809/Health_server/blob/main/static/favicon.png" width =150, height=150>
 
-Darnahi Agentic is a self-hosted health record workspace. Keep records and symptom notes, review your Chartit history, and ask Darnabot questions about your files and attachments through a local Ollama model. The Wellness tracker and specialty agents run inside the main app.
+Darnahi Agentic is a self-hosted, phone-first health record workspace. Keep records and symptom notes, review your Chartit history, and ask Darnabot questions about your files and attachments through a local Ollama model. Built-in trackers for measurements, IBS, anxiety, and strep throat chart your entries with normal-range bands and plain-language insights. Every account keeps its own data.
+
+## Screenshots
+
+The screenshots use synthetic records only.
+
+| Home | Ask Darnabot | Records |
+| --- | --- | --- |
+| ![Home](screenshots/home.png) | ![Ask Darnabot answering from records with citations](screenshots/ask.png) | ![Records](screenshots/records.png) |
+| **Optional modules** | **Share** | **Chartit** |
+| ![Optional modules](screenshots/modules.png) | ![Share](screenshots/share.png) | ![Chartit](screenshots/chart.png) |
+| **Upload** | **Specialty agents** | **Settings** |
+| ![Upload](screenshots/upload.png) | ![Specialty agents](screenshots/specialties.png) | ![Settings](screenshots/settings.png) |
+| **Sign in** | | |
+| ![Sign in](screenshots/login.png) | | |
+
+### On a phone
+
+| Home | Ask | Chartit |
+| --- | --- | --- |
+| ![Home on a phone](screenshots/home-mobile.png) | ![Ask on a phone](screenshots/ask-mobile.png) | ![Chartit on a phone](screenshots/chart-mobile.png) |
+
+### Health modules
+
+| Blood pressure | Glucose | Exercise planner |
+| --- | --- | --- |
+| ![Blood pressure chart with normal bands](screenshots/bp-mobile.png) | ![Glucose chart with the diabetes target band](screenshots/glucose-mobile.png) | ![Darnabot weekly exercise planner](screenshots/weight-coach-mobile.png) |
+| **IBS food log** | **IBS symptoms** | **Bristol stool scale** |
+| ![Meals by time of day with high-FODMAP rings](screenshots/ibs-food-mobile.png) | ![Stool type chart](screenshots/ibs-symptoms-mobile.png) | ![Logging a bowel movement with Bristol icons](screenshots/ibs-add-mobile.png) |
+| **FODMAP checker and exercises** | **Anxiety (SUDS)** | **GAD-7 with Darnabot** |
+| ![IBS tips and calming exercises](screenshots/ibs-checker-mobile.png) | ![SUDS distress chart](screenshots/anxiety-mobile.png) | ![GAD-7 score with Darnabot guidance](screenshots/gad7-mobile.png) |
+| **Anxiety tools** | **Strep throat check** | **Sore-throat diary** |
+| ![Box breathing and thought helper](screenshots/anxiety-tools-mobile.png) | ![McIsaac result with Darnabot](screenshots/strep-mobile.png) | ![Temperature chart with antibiotic days](screenshots/strep-diary-mobile.png) |
 
 ## Install and run
 
@@ -42,7 +74,7 @@ The Compose stack downloads the same models into a persistent Ollama volume. Dow
 - **Share records** creates a ZIP encrypted with your chosen password. When you select PDFs, the archive includes a merged PDF with an index that links to each document. The public Gradio link expires after one completed download or 15 minutes. Send the password separately. If the relay is unavailable, download the encrypted ZIP on your device. [Gradio share links](https://www.gradio.app/guides/understanding-gradio-share-links)
 - **Ask** accepts PDFs and pictures and keeps compact conversation memory in the local account session. Use **Clear conversation** to remove that session’s attachments and memory.
 - **Log a symptom** drafts an editable SOAP note with a tentative assessment and plan for informational use.
-- **Optional modules** includes the built-in Wellness tracker on every platform. Four separate legacy modules are bundled for native Linux installations with Docker. Their standalone interfaces bind to the Linux host’s loopback address.
+- **Optional modules** are built in and work on every platform: the Wellness tracker, Measurement tracker (weight, blood pressure, glucose), IBS tracker (food and symptom logs, FODMAP checker), Anxiety module (SUDS, GAD-7, CBT tools), and Strep throat (McIsaac check and sore-throat diary). Each account adds the ones it wants to Home and keeps its own entries.
 
 ## Data and verification
 
@@ -57,5 +89,16 @@ python3 setupapp.py --verify
 ```
 
 On macOS, use `./mac/install.sh --verify`. The harnesses cover chat, document tagging, embeddings, record-backed answers, Chartit context, SOAP drafts, memory, PDFs, and vision. The full end-to-end harness also checks that ClamAV accepts a clean synthetic upload. Docker commands for running the harnesses separately are in the [Docker instructions](docker/README.md).
+
+### Full app check with synthetic records
+
+`harnesses/e2e_check.py` starts a throwaway copy of the app on port 3101 with temporary folders, never your `data/`. It uploads the synthetic records in `harnesses/samples` (lab PDF, scanned PDF, C-CDA XML, FHIR JSON, handwritten phone photos, CSV, text report and DICOM). It then checks analysis, handwriting reading, search, cited answers, allergy and trend insights, notes, Chartit, encrypted sharing, account isolation and the phone layout, and deletes everything it created.
+
+```sh
+.venv/bin/pip install -r requirements-dev.txt   # Playwright, for the phone layout checks
+.venv/bin/python harnesses/e2e_check.py --live-share
+```
+
+`harnesses/cron/run_daily.sh` runs the same check from cron (`0 6 * * *`). It starts the app first if it is off, and keeps reports in `harnesses/reports/` for 14 days.
 
 Source is distributed under [GPL-3.0](LICENSE).

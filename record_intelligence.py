@@ -1,8 +1,10 @@
 """Bounded, local document extraction and retrieval with page provenance."""
+import json
 import re
 import shutil
 import subprocess
 import tempfile
+import xml.etree.ElementTree as ElementTree
 from collections import Counter
 from pathlib import Path
 
@@ -15,9 +17,19 @@ MAX_CHARACTERS = 48_000
 MAX_PDF_CHARACTERS = 1_200_000
 MAX_PDF_PAGES = 400
 MAX_OCR_PAGES = 20
+# Below this mean Tesseract word confidence, a page is usually handwriting or a poor photo.
+OCR_CONFIDENCE = 88
 STOP_WORDS = frozenset('about after also and are before could does find file from have into just more '
                        'please record records search show tell that the them then these this what '
                        'when where which will with would your'.split())
+# Column headings and form labels that appear in most reports and say nothing about the document.
+KEYWORD_NOISE = frozenset('date flag name page patient reference report result results test time units '
+                          'unit value'.split())
+# Structural JSON keys whose values are identifiers or URLs, not readable content.
+JSON_SKIP_KEYS = frozenset('fullurl id meta reference resourcetype system url'.split())
+JSON_PLAIN_KEYS = frozenset('display div name text unit value valuestring'.split())
+# Bare codes and workflow states; their display text is kept.
+JSON_SKIP_VALUES = frozenset('code status'.split())
 
 
 class AnalysisUnavailable(Exception):
@@ -37,24 +49,117 @@ def _extract_command(args, limit=MAX_CHARACTERS, timeout=25):
         return output.read(limit * 4).decode('utf-8', errors='replace')[:limit]
 
 
-def extract_record(path, tesseract='tesseract'):
+def _ocr(image, tesseract):
+    """Return the page text and Tesseract's mean word confidence (0-100)."""
+    table = _extract_command([tesseract, str(image), 'stdout', 'tsv'], limit=MAX_CHARACTERS * 4)
+    lines = {}
+    confidences = []
+    for row in table.splitlines()[1:]:
+        cells = row.split('\t')
+        if len(cells) < 12 or not cells[11].strip():
+            continue
+        try:
+            confidence = float(cells[10])
+        except ValueError:
+            continue
+        if confidence >= 0:
+            confidences.append(confidence)
+        lines.setdefault(tuple(cells[1:5]), []).append(cells[11].strip())
+    text = '\n'.join(' '.join(words) for words in lines.values())[:MAX_CHARACTERS]
+    return text, (sum(confidences) / len(confidences) if confidences else 0)
+
+
+def _read_image(image, tesseract, transcribe):
+    """OCR an image; ask the local vision model when the text looks unreliable (handwriting, photos)."""
+    try:
+        text, confidence = _ocr(image, tesseract) if shutil.which(tesseract) or Path(tesseract).is_file() else ('', 0)
+    except AnalysisUnavailable:
+        if transcribe is None:
+            raise
+        text, confidence = '', 0
+    if transcribe is not None and confidence < OCR_CONFIDENCE:
+        transcript = transcribe(image)
+        if transcript and transcript.strip():
+            return transcript.strip()[:MAX_CHARACTERS]
+    return text
+
+
+def xml_text(data):
+    """Readable text from XML such as a C-CDA export: element text plus coded display names."""
+    if re.search(rb'<!(?:DOCTYPE|ENTITY)', data, re.IGNORECASE):
+        # Never expand entities. Fall back to removing the markup.
+        raw = data.decode('utf-8', errors='replace')
+        return ' '.join(re.sub(r'<[^>]*>', ' ', raw).split())
+    try:
+        root = ElementTree.fromstring(data)
+    except ElementTree.ParseError:
+        raw = data.decode('utf-8', errors='replace')
+        return ' '.join(re.sub(r'<[^>]*>', ' ', raw).split())
+    lines = []
+    for element in root.iter():
+        attributes = element.attrib
+        parts = [attributes[key] for key in ('displayName', 'originalText') if attributes.get(key)]
+        if 'value' in attributes and 'unit' in attributes:
+            parts.append(f"{attributes['value']} {attributes['unit']}")
+        if element.text and element.text.strip():
+            parts.append(element.text.strip())
+        if element.tail and element.tail.strip():
+            parts.append(element.tail.strip())
+        if parts:
+            lines.append(' '.join(parts))
+    return '\n'.join(lines)
+
+
+def json_text(data):
+    """Readable text from JSON such as a FHIR bundle: labelled values without identifiers or URLs."""
+    try:
+        document = json.loads(data)
+    except ValueError:
+        return data.decode('utf-8', errors='replace')
+    lines = []
+
+    def walk(node, key=''):
+        if isinstance(node, dict):
+            for child_key, value in node.items():
+                if child_key.casefold() not in JSON_SKIP_KEYS:
+                    walk(value, child_key)
+        elif isinstance(node, list):
+            for item in node:
+                walk(item, key)
+        elif node is not None and node != '' and key.casefold() not in JSON_SKIP_VALUES:
+            value = re.sub(r'<[^>]*>', ' ', str(node)) if key == 'div' else str(node)
+            lines.append(value if key.casefold() in JSON_PLAIN_KEYS or not key else f'{key}: {value}')
+    walk(document)
+    return '\n'.join(lines)
+
+
+def extract_record(path, tesseract='tesseract', transcribe=None):
+    """Extract page text. transcribe(image_path) may return text for pages OCR reads poorly."""
     suffix = path.suffix.casefold()
     if suffix in TEXT_TYPES:
         with path.open('rb') as stream:
-            pages = [(None, stream.read(MAX_CHARACTERS).decode('utf-8', errors='replace'))]
+            data = stream.read(MAX_CHARACTERS * 4)
+        if suffix == '.xml':
+            text = xml_text(data)
+        elif suffix == '.json':
+            text = json_text(data)
+        else:
+            text = data.decode('utf-8', errors='replace')
+        pages = [(None, text[:MAX_CHARACTERS])]
     elif suffix == '.pdf':
-        text = _extract_command(['pdftotext', '-l', str(MAX_PDF_PAGES), str(path), '-'],
+        # -layout keeps table rows together, so a lab name stays next to its value, flag and range.
+        text = _extract_command(['pdftotext', '-layout', '-l', str(MAX_PDF_PAGES), str(path), '-'],
                                 limit=MAX_PDF_CHARACTERS, timeout=60)
         pages = list(enumerate(text.split('\f'), start=1))
-        if not text.strip() and shutil.which(tesseract):
+        if not text.strip() and (shutil.which(tesseract) or transcribe is not None):
             with tempfile.TemporaryDirectory(prefix='darnahi-ocr-') as workspace:
                 prefix = Path(workspace) / 'page'
                 _extract_command(['pdftoppm', '-l', str(MAX_OCR_PAGES), '-scale-to', '1800', '-png',
                                   str(path), str(prefix)], timeout=60)
-                pages = [(int(image.stem.rsplit('-', 1)[1]), _extract_command([tesseract, str(image), 'stdout']))
+                pages = [(int(image.stem.rsplit('-', 1)[1]), _read_image(image, tesseract, transcribe))
                          for image in sorted(Path(workspace).glob('page-*.png'))]
     elif suffix in IMAGE_TYPES:
-        pages = [(None, _extract_command([tesseract, str(path), 'stdout']))]
+        pages = [(None, _read_image(path, tesseract, transcribe))]
     elif suffix in DICOM_TYPES:
         import pydicom
 
@@ -78,7 +183,8 @@ def extract_record(path, tesseract='tesseract'):
     if not chunks:
         raise AnalysisUnavailable('No readable text was found. A scanned PDF may need OCR before indexing.')
     # Keep the original record intact. These are extracted keywords, not added metadata in the file.
-    keywords = Counter(word for _, text in pages for word in terms(text) if len(word) >= 4)
+    keywords = Counter(word for _, text in pages for word in terms(text)
+                       if len(word) >= 4 and not word.isdecimal() and word not in KEYWORD_NOISE)
     return chunks, [word for word, _count in keywords.most_common(8)]
 
 
@@ -100,6 +206,18 @@ def recorded_fact_question(question):
                 and re.search(r'\b(?:my|recorded|measured|reported|documented|(?:lab|test) results?)\b',
                               question, re.IGNORECASE)
                 and not re.search(r'\b(?:should|ought|can i|could i)\b', question, re.IGNORECASE))
+
+
+def focused_excerpt(text, question, size):
+    """The part of a passage around the first words that match the question, at most size characters."""
+    if len(text) <= size:
+        return text
+    words = search_terms(question)
+    starts = [match.start() for match in re.finditer(r'[^\W_]{3,}', text) if match.group().casefold() in words]
+    start = max(0, min(starts[0] - size // 4, len(text) - size)) if starts else 0
+    start = text.rfind(' ', 0, start) + 1 if start else 0
+    excerpt = text[start:start + size].rsplit(' ', 1)[0] if start + size < len(text) else text[start:]
+    return ('… ' if start else '') + excerpt + (' …' if start + size < len(text) else '')
 
 
 def search_terms(question):
@@ -128,6 +246,6 @@ def relevant_excerpts(question, documents):
             continue
         seen.add(key)
         selected.append((record, chunk))
-        if len(selected) == 3:
+        if len(selected) == 5:
             break
     return selected

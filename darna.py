@@ -46,6 +46,7 @@ from flask import (
 from flask_bcrypt import Bcrypt
 from flask_login import LoginManager, UserMixin, current_user, login_required, login_user, logout_user
 from flask_sqlalchemy import SQLAlchemy
+from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.dialects.sqlite import insert
 
@@ -53,10 +54,16 @@ from ask_intelligence import ATTACHMENT_REFERENCE, attachment_context, read_atta
 from chart_intelligence import TOPICS, chart_topics, demographic_fields, render_chart_facts
 from health_mcp import HealthReadUnavailable, health_reads, make_grant, record_version
 from local_assistant import ModelUnavailable, answer_question, draft_note, explain_excerpts, summarize_specialty, tag_document
+from local_assistant import transcribe_image, plan_exercise, explain_glycemic, check_fodmap, gad7_support, reframe_thought
+from local_assistant import strep_support, strep_question
+import anxiety
+import strep
+import ibs
+import measurements
 from local_assistant import default_model, embedding_model, embed_texts, installed_agent_models, selected_model
 from local_assistant import answer_with_codex, codex_model, compact_conversation
 from record_intelligence import (
-    AnalysisUnavailable, SUPPORTED_TYPES, extract_record, record_question, recorded_fact_question,
+    AnalysisUnavailable, SUPPORTED_TYPES, extract_record, focused_excerpt, record_question, recorded_fact_question,
     relevant_excerpts, search_terms,
 )
 from records import (
@@ -134,8 +141,6 @@ class User(db.Model, UserMixin):
         if account.parent != folder or account.is_symlink():
             abort(404)
         return {
-            'HS_path': str(BASE_DIR),
-            'APP_dir': str(BASE_DIR / 'install_module'),
             'folderpath': str(account),
             'ocr_files': str(account / 'ocr_files'),
             'upload_dir': str(account / 'upload'),
@@ -287,6 +292,97 @@ def ollama_preference():
 app.extensions['darnahi_ollama_preference'] = ollama_preference
 
 
+class Measurement(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey('user.id'), nullable=False, index=True)
+    kind = db.Column(db.String(10), nullable=False)
+    taken = db.Column(db.DateTime, nullable=False)
+    value = db.Column(db.Float, nullable=False)  # kg, systolic mmHg, or glucose mg/dL
+    value2 = db.Column(db.Float)  # diastolic mmHg
+    context = db.Column(db.String(20))  # glucose timing
+
+
+class MeasurementSetting(db.Model):
+    user_id = db.Column(db.Integer, db.ForeignKey('user.id'), primary_key=True)
+    weight_unit = db.Column(db.String(2), nullable=False, default='kg')
+    height_cm = db.Column(db.Float)
+
+
+class GlucoseProfile(db.Model):
+    user_id = db.Column(db.Integer, db.ForeignKey('user.id'), primary_key=True)
+    diabetic = db.Column(db.Boolean, nullable=False, default=False)
+
+
+class IbsEntry(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey('user.id'), nullable=False, index=True)
+    kind = db.Column(db.String(10), nullable=False)  # food or symptom
+    taken = db.Column(db.DateTime, nullable=False)
+    meal = db.Column(db.String(12))
+    food = db.Column(db.Text)
+    bristol = db.Column(db.Integer)
+    urgency = db.Column(db.Boolean, nullable=False, default=False)
+    symptoms = db.Column(db.String(200), nullable=False, default='')
+    severity = db.Column(db.Integer)
+    note = db.Column(db.Text, nullable=False, default='')
+
+    @property
+    def symptom_keys(self):
+        return [key for key in self.symptoms.split(',') if key in ibs.SYMPTOMS]
+
+
+class AnxietyEntry(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey('user.id'), nullable=False, index=True)
+    taken = db.Column(db.DateTime, nullable=False)
+    suds = db.Column(db.Integer, nullable=False)
+    suds_after = db.Column(db.Integer)
+    trigger = db.Column(db.String(200), nullable=False, default='')
+    thought = db.Column(db.Text, nullable=False, default='')
+    helpers = db.Column(db.String(200), nullable=False, default='')
+    note = db.Column(db.Text, nullable=False, default='')
+
+    @property
+    def helper_keys(self):
+        return [key for key in self.helpers.split(',') if key in anxiety.HELPERS]
+
+
+class Gad7Result(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey('user.id'), nullable=False, index=True)
+    taken = db.Column(db.DateTime, nullable=False)
+    answers = db.Column(db.String(7), nullable=False)
+    score = db.Column(db.Integer, nullable=False)
+
+
+class StrepCheck(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey('user.id'), nullable=False, index=True)
+    taken = db.Column(db.DateTime, nullable=False)
+    age = db.Column(db.String(8), nullable=False)
+    criteria = db.Column(db.String(100), nullable=False, default='')
+    history = db.Column(db.Boolean, nullable=False, default=False)
+    red_flags = db.Column(db.String(100), nullable=False, default='')
+    score = db.Column(db.Integer, nullable=False)
+
+
+class StrepLog(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey('user.id'), nullable=False, index=True)
+    taken = db.Column(db.DateTime, nullable=False)
+    temp_c = db.Column(db.Float)
+    temp_unit = db.Column(db.String(1), nullable=False, default='C')
+    pain = db.Column(db.Integer)
+    symptoms = db.Column(db.String(200), nullable=False, default='')
+    test = db.Column(db.String(10), nullable=False, default='')
+    antibiotic = db.Column(db.Boolean, nullable=False, default=False)
+    note = db.Column(db.Text, nullable=False, default='')
+
+    @property
+    def symptom_keys(self):
+        return [key for key in self.symptoms.split(',') if key in strep.DIARY_SYMPTOMS]
+
+
 class Immunization(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     user_id = db.Column(db.Integer, db.ForeignKey('user.id'), nullable=False, index=True)
@@ -332,6 +428,28 @@ def password_revision(user):
 
 def valid_username(username):
     return bool(re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{2,31}', username))
+
+
+def user_for_login(name):
+    """Find the account whose sign-in name matches, ignoring letter case."""
+    key = name.lower()
+    ids = {alias.user_id for alias in AccountLogin.query.filter(func.lower(AccountLogin.name) == key)}
+    ids.update(user.id for user in User.query.filter(func.lower(User.username) == key))
+    users = [user for user in map(lambda user_id: db.session.get(User, user_id), ids)
+             if user and user.login_name.lower() == key]
+    exact = [user for user in users if user.login_name == name]
+    # Accounts made before names were case-insensitive could differ only by case.
+    return exact[0] if exact else users[0] if len(users) == 1 else None
+
+
+def username_taken(name, user_id=None):
+    """True when another account uses this name in any letter case."""
+    key = name.lower()
+    if key in {'admin', 'user1'} and not (user_id and db.session.get(User, user_id).username.lower() == key):
+        return True
+    alias = AccountLogin.query.filter(func.lower(AccountLogin.name) == key, AccountLogin.user_id != user_id).first()
+    owner = User.query.filter(func.lower(User.username) == key, User.id != user_id).first()
+    return bool(alias or owner)
 
 
 @app.cli.command('upgrade-schema')
@@ -381,10 +499,7 @@ def login():
     if request.method == 'POST':
         username = request.form.get('username', '').strip()
         password = request.form.get('password', '')
-        alias = AccountLogin.query.filter_by(name=username).first()
-        user = db.session.get(User, alias.user_id) if alias else User.query.filter_by(username=username).first()
-        if user and user.login_name != username:
-            user = None
+        user = user_for_login(username)
         if user and 0 < len(password.encode()) <= 72 and bcrypt.check_password_hash(user.password, password):
             session.clear()
             session.permanent = True
@@ -415,6 +530,8 @@ def logout():
 def home():
     quotes = list(json.loads((BASE_DIR / 'darnabot' / 'motivation.json').read_text()).values())
     return render_template('index.html', active='home', immunization_enabled=immunization_enabled(),
+                           measurements_enabled=module_enabled(MEASUREMENTS), ibs_enabled=module_enabled(IBS),
+                           anxiety_enabled=module_enabled(ANXIETY), strep_enabled=module_enabled(STREP),
                            motivation=quotes[date.today().toordinal() % len(quotes)])
 
 
@@ -544,7 +661,7 @@ def create_account():
             error = 'Enter the same password in both fields.'
         if error:
             status = 400
-        elif username.upper() in {'ADMIN', 'USER1'}:
+        elif username_taken(username):
             error = 'This username is already in use. Choose a different one.'
             status = 409
         else:
@@ -556,6 +673,7 @@ def create_account():
                 db.session.flush()
                 db.session.add(AccountLogin(user_id=user.id, name=username))
                 db.session.flush()
+                root.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
                 root.mkdir(mode=0o700)
                 created.append(root)
                 for name in ('upload', 'summary', 'ocr_files'):
@@ -752,7 +870,8 @@ def answer_from_records(question):
             f'• {row.vaccine} · {row.given.isoformat()}' for row in rows
         ), []
     topics = chart_topics(question)
-    if record_question(question) or (not topics and recorded_fact_question(question)):
+
+    def search():
         try:
             result, = account_health_reads([('search_records', {'query': question})])
         except HealthReadUnavailable:
@@ -761,7 +880,17 @@ def answer_from_records(question):
         if not matches:
             return ('No matching excerpts in your analyzed records. Open a record and choose Analyze file, '
                     'then try the document name or a specific term.'), []
-        passages = [f'[{index}] {passage["excerpt"]}' for index, passage in enumerate(matches, start=1)]
+        # Each passage starts with its document date so "latest" questions pick the newest result.
+        dates = {}
+        for row in RecordAnalysis.query.filter(RecordAnalysis.user_id == current_user.id,
+                                               RecordAnalysis.filename.in_({match['filename'] for match in matches})):
+            dates[row.filename] = next((tag[6:] for tag in row.tags if isinstance(tag, str) and tag.startswith('Date: ')
+                                        and tag[6:] != 'Unknown'), 'date unknown')
+        # Keep the local model's prompt near half a page: about 2,400 characters of excerpts in total.
+        size = 2400 // len(matches)
+        passages = [f'[{index}] ({dates.get(passage["filename"], "date unknown")}) '
+                    f'{focused_excerpt(passage["excerpt"], question, size)}'
+                    for index, passage in enumerate(matches, start=1)]
         citations = [(passage['filename'], passage['page'], passage['version']) for passage in matches]
         if not re.match(r'^\s*(?:please\s+)?(?:search|find|list|show)\b', question, re.IGNORECASE):
             try:
@@ -772,11 +901,20 @@ def answer_from_records(question):
             except ModelUnavailable:
                 pass
         return 'Matching excerpts from your files\n\n' + '\n\n'.join(passages), citations
+
+    if record_question(question) or (not topics and recorded_fact_question(question)):
+        return search()
     if topics:
         try:
             chart_data, = account_health_reads([('get_chart_section', {'sections': list(topics)})])
         except HealthReadUnavailable:
             return 'The local record service is unavailable. You can still open Chartit.', [(None, None, None)]
+        empty = not chart_data['available'] or not any(chart_data['sections'].get(topic) for topic in topics)
+        if empty and RecordAnalysis.query.filter_by(user_id=current_user.id).first():
+            # Nothing in Chartit for this question, so look in the analyzed records instead.
+            answer, citations = search()
+            if citations:
+                return answer, citations
         if not chart_data['available']:
             return 'I could not read a saved Chartit form for this account.', [(None, None, None)]
         return render_chart_facts(chart_data['sections'], topics), [(None, None, None)]
@@ -837,7 +975,8 @@ def indexed_excerpts(directory, question, user_id):
                 ranked_passages.setdefault(key, (record, chunk))
                 ranks[key] = ranks.get(key, 0) + 1 / (5 + len(seen))
                 seen.add(key)
-    return [ranked_passages[key] for key in sorted(ranks, key=ranks.get, reverse=True)[:3]]
+    # Five passages let cross-document questions (allergy vs prescription, trends) see enough records.
+    return [ranked_passages[key] for key in sorted(ranks, key=ranks.get, reverse=True)[:5]]
 
 
 @app.get('/gradio_user')
@@ -1177,7 +1316,7 @@ def run_analysis_job():
             db.session.rollback()
         else:
             db.session.rollback()
-            chunks, keywords = extract_record(record.path, app.config['OCR_COMMAND'])
+            chunks, keywords = extract_record(record.path, app.config['OCR_COMMAND'], transcribe_image)
             if find_record(directory, name) != record:
                 raise AnalysisUnavailable('The file changed during analysis. Queue it again.')
             if not claimed.first():
@@ -1664,9 +1803,7 @@ def register():
         elif not new and username == current_user.login_name:
             error = 'Enter a new username or password.'
         else:
-            owner = User.query.filter_by(username=username).first()
-            reserved = username.upper() in {'ADMIN', 'USER1'} and username != current_user.username
-            if reserved or (owner and owner.id != current_user.id):
+            if username_taken(username, current_user.id):
                 error = 'This username is already in use.'
             else:
                 if username != current_user.login_name:
@@ -1697,16 +1834,176 @@ MODULES = {
     'Immunization_Tracker': ('Wellness tracker', 'Track immunizations, preventive care, and reports.'),
     'Weight_Tracker': ('Measurement tracker', 'Log weight, glucose, or blood pressure.'),
     'Ibs_Module': ('IBS tracker', 'Keep track of meals, symptoms, and patterns.'),
-    'Anxiety_Module': ('Anxiety resources', 'Browse information and coping exercises.'),
-    'Strep_Module': ('Strep throat resources', 'Browse information on strep throat.'),
+    'Anxiety_Module': ('Anxiety module', 'Track distress (SUDS), check in with GAD-7, and learn CBT tools.'),
+    'Strep_Module': ('Strep throat', 'Check the chance of strep, keep a sore-throat diary, and learn the warning signs.'),
 }
 
 
 IMMUNIZATION = 'Immunization_Tracker'
+MEASUREMENTS = 'Weight_Tracker'
+IBS = 'Ibs_Module'
+ANXIETY = 'Anxiety_Module'
+STREP = 'Strep_Module'
+# Modules built into Darnahi: enabled per account, with their data kept in that account.
+NATIVE_MODULES = {IMMUNIZATION: 'immunization_tracker', MEASUREMENTS: 'measurement_tracker', IBS: 'ibs_tracker',
+                  ANXIETY: 'anxiety_tracker', STREP: 'strep_tracker'}
+
+
+def module_enabled(module):
+    return db.session.get(EnabledModule, (current_user.id, module)) is not None
 
 
 def immunization_enabled():
-    return db.session.get(EnabledModule, (current_user.id, IMMUNIZATION)) is not None
+    return module_enabled(IMMUNIZATION)
+
+
+def measurement_form_values(kind, unit):
+    now = datetime.now().replace(second=0, microsecond=0)
+    return {'kind': kind, 'taken': now.isoformat(timespec='minutes'), 'value': '', 'value2': '',
+            'unit': unit if kind == 'weight' else 'mg/dL', 'context': 'fasting'}
+
+
+def parse_measurement(form, kind):
+    """Validate one reading; returns (taken, value, value2, context) in stored units."""
+    try:
+        taken = datetime.fromisoformat(form.get('taken', '').strip())
+    except ValueError:
+        raise ValueError('Enter the date and time of the reading.') from None
+    if taken > datetime.now() + timedelta(days=1) or taken.year < 1900:
+        raise ValueError('Enter a date and time that is not in the future.')
+    try:
+        value = float(form.get('value', ''))
+        value2 = float(form['value2']) if kind == 'bp' else None
+    except (KeyError, ValueError):
+        raise ValueError('Enter the reading as a number.') from None
+    context = None
+    if kind == 'weight':
+        unit = form.get('unit', 'kg')
+        if unit not in ('kg', 'lb'):
+            raise ValueError('Choose kg or lb.')
+        value = value * measurements.KG_PER_LB if unit == 'lb' else value
+        low, high = measurements.LIMITS['weight']
+        if not low <= value <= high:
+            raise ValueError('Enter a weight between 20 and 400 kg (44 and 880 lb).')
+    elif kind == 'bp':
+        (s_low, s_high), (d_low, d_high) = measurements.LIMITS['systolic'], measurements.LIMITS['diastolic']
+        if not (s_low <= value <= s_high and d_low <= value2 <= d_high and value2 < value):
+            raise ValueError('Enter systolic (top number, 60–260) above diastolic (bottom number, 30–160).')
+    else:
+        if form.get('unit') == 'mmol/L':
+            value *= measurements.MGDL_PER_MMOL
+        context = form.get('context', 'random')
+        if context not in measurements.GLUCOSE_CONTEXTS:
+            raise ValueError('Choose when the reading was taken.')
+        low, high = measurements.LIMITS['glucose']
+        if not low <= value <= high:
+            raise ValueError('Enter glucose between 20 and 600 mg/dL (1.1 and 33.3 mmol/L).')
+    return taken, round(value, 2), value2, context
+
+
+@app.route('/modules/measurements', methods=['GET', 'POST'])
+@login_required
+def measurement_tracker():
+    if not module_enabled(MEASUREMENTS):
+        return redirect(url_for('install', app_name_file=MEASUREMENTS))
+    kind = request.values.get('kind', 'weight')
+    period = request.values.get('range', '90d')
+    if kind not in measurements.KINDS or period not in measurements.RANGES:
+        abort(404)
+    setting = db.session.get(MeasurementSetting, current_user.id) or MeasurementSetting(user_id=current_user.id, weight_unit='kg')
+    values = measurement_form_values(kind, setting.weight_unit)
+    error, status = None, 200
+    coach = {'days': [], 'minutes': 30, 'note': '', 'question': '', 'reply': None, 'offline': False}
+    if request.method == 'POST':
+        action = request.form.get('action')
+        back = redirect(url_for('measurement_tracker', kind=kind, range=period), code=303)
+        if action == 'disable':
+            db.session.delete(db.session.get(EnabledModule, (current_user.id, MEASUREMENTS)))
+            db.session.commit()
+            flash('Measurement tracker removed from Home. Your readings are saved.')
+            return redirect(url_for('home'), code=303)
+        if action == 'delete':
+            reading = Measurement.query.filter_by(id=request.form.get('id', type=int), user_id=current_user.id).first_or_404()
+            db.session.delete(reading)
+            db.session.commit()
+            flash('Reading deleted.')
+            return back
+        if action == 'exercise' and kind == 'weight':
+            coach['days'] = [day for day in measurements.WEEKDAYS if day in request.form.getlist('days')]
+            coach['minutes'] = request.form.get('minutes', type=int)
+            coach['note'] = request.form.get('note', '').strip()[:300]
+            if not coach['days'] or coach['minutes'] not in measurements.EXERCISE_MINUTES:
+                error, status = 'Choose at least one day and how many minutes you have.', 400
+            else:
+                try:
+                    plan, aerobic = measurements.exercise_skeleton(coach['days'], coach['minutes'])
+                    coach['reply'] = plan_exercise(plan, coach['note'])
+                    tip = measurements.shortfall_tip(coach['days'], coach['minutes'], aerobic)
+                    coach['reply'] += f'\n\n{tip}' if tip else ''
+                except ModelUnavailable:
+                    coach['reply'] = measurements.exercise_fallback(coach['days'], coach['minutes'])
+                    coach['offline'] = True
+        elif action == 'glycemic' and kind == 'glucose':
+            coach['question'] = request.form.get('question', '').strip()[:300]
+            if not coach['question']:
+                error, status = 'Type a food or a question about one.', 400
+            else:
+                foods = measurements.match_foods(coach['question'])
+                try:
+                    coach['reply'] = explain_glycemic(coach['question'], foods)
+                except ModelUnavailable:
+                    coach['reply'] = measurements.glycemic_fallback(foods)
+                    coach['offline'] = True
+        elif action == 'diabetes':
+            db.session.merge(GlucoseProfile(user_id=current_user.id, diabetic=request.form.get('diabetic') == '1'))
+            db.session.commit()
+            flash('Glucose target range updated.')
+            return back
+        elif action == 'height':
+            try:
+                height = float(request.form.get('height', ''))
+                height = height * 2.54 if request.form.get('height_unit') == 'in' else height
+                if not 50 <= height <= 250:
+                    raise ValueError
+            except ValueError:
+                error, status = 'Enter a height between 50 and 250 cm (20 and 98 in).', 400
+            else:
+                setting.height_cm = round(height, 1)
+                db.session.merge(setting)
+                db.session.commit()
+                flash('Height saved.')
+                return back
+        elif action == 'add':
+            values.update({key: request.form.get(key, values[key]).strip() for key in ('taken', 'value', 'value2', 'unit', 'context')})
+            try:
+                taken, value, value2, context = parse_measurement(request.form, kind)
+            except ValueError as issue:
+                error, status = str(issue), 400
+            else:
+                db.session.add(Measurement(user_id=current_user.id, kind=kind, taken=taken, value=value,
+                                           value2=value2, context=context))
+                if kind == 'weight' and values['unit'] != setting.weight_unit:
+                    setting.weight_unit = values['unit']
+                    db.session.merge(setting)
+                db.session.commit()
+                flash('Reading saved.')
+                return back
+        else:
+            abort(400)
+    days = measurements.RANGES[period][1]
+    query = Measurement.query.filter_by(user_id=current_user.id, kind=kind)
+    if days:
+        query = query.filter(Measurement.taken >= datetime.now() - timedelta(days=days))
+    rows = query.order_by(Measurement.taken, Measurement.id).all()
+    readings = [measurements.Reading(row.id, row.taken, row.value, row.value2, row.context) for row in rows]
+    glucose = db.session.get(GlucoseProfile, current_user.id)
+    diabetic = bool(glucose and glucose.diabetic)
+    graph, bands, insights = measurements.view(kind, readings, setting.weight_unit, setting.height_cm, diabetic)
+    total = Measurement.query.filter_by(user_id=current_user.id, kind=kind).count()
+    return render_template('measurements.html', active='home', kind=kind, period=period, graph=graph,
+                           bands=bands, insights=insights, readings=list(reversed(readings))[:60],
+                           total=total, values=values, setting=setting, error=error, diabetic=diabetic, coach=coach,
+                           m=measurements, add_open=bool(error) or not total), status
 
 
 def immunization_entries(user_id=None, *, include_wellness=False):
@@ -1834,6 +2131,365 @@ def immunization_tracker(entry_id=None):
                            recommendations=recommendations, tracked=tracked, score=score, completed=completed), status
 
 
+def parse_ibs_entry(form, kind):
+    try:
+        taken = datetime.fromisoformat(form.get('taken', '').strip())
+    except ValueError:
+        raise ValueError('Enter the date and time.') from None
+    if taken > datetime.now() + timedelta(days=1) or taken.year < 1900:
+        raise ValueError('Enter a date and time that is not in the future.')
+    note = form.get('note', '').strip()
+    if len(note) > 1000:
+        raise ValueError('Keep the note under 1,000 characters.')
+    if kind == 'food':
+        meal, food = form.get('meal', ''), form.get('food', '').strip()
+        if meal not in ibs.MEALS:
+            raise ValueError('Choose breakfast, lunch, dinner, snack, or drink.')
+        if not 1 <= len(food) <= 300:
+            raise ValueError('Describe what you ate or drank (up to 300 characters).')
+        return IbsEntry(kind='food', taken=taken, meal=meal, food=food, note=note)
+    bristol = form.get('bristol', type=int)
+    if bristol is not None and bristol not in ibs.BRISTOL:
+        raise ValueError('Choose a stool type from 1 to 7.')
+    symptoms = [key for key in ibs.SYMPTOMS if key in form.getlist('symptoms')]
+    severity = form.get('severity', type=int)
+    if severity is not None and not 0 <= severity <= 10:
+        raise ValueError('Rate severity from 0 to 10.')
+    if bristol is None and not symptoms and not severity:
+        raise ValueError('Choose a stool type or at least one symptom.')
+    return IbsEntry(kind='symptom', taken=taken, bristol=bristol, urgency=form.get('urgency') == '1',
+                    symptoms=','.join(symptoms), severity=severity, note=note)
+
+
+@app.route('/modules/ibs', methods=['GET', 'POST'])
+@login_required
+def ibs_tracker():
+    if not module_enabled(IBS):
+        return redirect(url_for('install', app_name_file=IBS))
+    tab = request.values.get('tab', 'food')
+    period = request.values.get('range', '30d')
+    view = request.values.get('view', 'stool')
+    if tab not in ibs.TABS or period not in measurements.RANGES or view not in ('stool', 'severity'):
+        abort(404)
+    now = datetime.now().replace(second=0, microsecond=0).isoformat(timespec='minutes')
+    values = {'taken': now, 'meal': 'breakfast', 'food': '', 'note': '', 'bristol': None, 'urgency': False,
+              'symptoms': [], 'severity': None}
+    coach = {'question': '', 'reply': None, 'offline': False}
+    error, status = None, 200
+    if request.method == 'POST':
+        action = request.form.get('action')
+        back = redirect(url_for('ibs_tracker', tab=tab, range=period, view=view), code=303)
+        if action == 'disable':
+            db.session.delete(db.session.get(EnabledModule, (current_user.id, IBS)))
+            db.session.commit()
+            flash('IBS tracker removed from Home. Your entries are saved.')
+            return redirect(url_for('home'), code=303)
+        elif action == 'delete':
+            entry = IbsEntry.query.filter_by(id=request.form.get('id', type=int), user_id=current_user.id).first_or_404()
+            db.session.delete(entry)
+            db.session.commit()
+            flash('Entry deleted.')
+            return back
+        elif action in ('food', 'symptom') and tab == ('food' if action == 'food' else 'symptoms'):
+            values.update({'taken': request.form.get('taken', now), 'meal': request.form.get('meal', 'breakfast'),
+                           'food': request.form.get('food', ''), 'note': request.form.get('note', ''),
+                           'bristol': request.form.get('bristol', type=int), 'urgency': request.form.get('urgency') == '1',
+                           'symptoms': request.form.getlist('symptoms'), 'severity': request.form.get('severity', type=int)})
+            try:
+                entry = parse_ibs_entry(request.form, action)
+            except ValueError as issue:
+                error, status = str(issue), 400
+            else:
+                entry.user_id = current_user.id
+                db.session.add(entry)
+                db.session.commit()
+                flags = ibs.food_flags(entry.food) if action == 'food' else []
+                flash(f'Saved. High FODMAP: {", ".join(flags)}.' if flags else 'Saved.')
+                return back
+        elif action == 'ask' and tab == 'checker':
+            coach['question'] = request.form.get('question', '').strip()[:300]
+            if not coach['question']:
+                error, status = 'Type a food or a question about one.', 400
+            else:
+                foods, _ = ibs.match_fodmap(coach['question'])
+                try:
+                    coach['reply'] = check_fodmap(coach['question'], ibs.prompt_entries(foods))
+                except ModelUnavailable:
+                    coach['reply'] = ibs.checker_fallback(foods)
+                    coach['offline'] = True
+        else:
+            abort(400)
+    days = measurements.RANGES[period][1]
+    query = IbsEntry.query.filter_by(user_id=current_user.id)
+    if days:
+        query = query.filter(IbsEntry.taken >= datetime.now() - timedelta(days=days))
+    rows = query.order_by(IbsEntry.taken, IbsEntry.id).all()
+    foods = [row for row in rows if row.kind == 'food']
+    symptoms = [row for row in rows if row.kind == 'symptom']
+    graph, bands, insights = None, [], []
+    if tab == 'food':
+        graph, insights = ibs.food_chart(foods), ibs.food_insights(foods) + ibs.trigger_insights(symptoms, foods)
+    elif tab == 'symptoms':
+        (graph, bands), insights = ibs.symptom_chart(symptoms, view), ibs.symptom_insights(symptoms, foods)
+    listed = list(reversed(foods if tab == 'food' else symptoms))[:60]
+    return render_template('ibs.html', active='home', tab=tab, period=period, view=view, graph=graph, bands=bands,
+                           insights=insights, entries=listed, values=values, coach=coach, error=error, m=measurements,
+                           ibs=ibs, add_open=bool(error) or (tab != 'checker' and not listed)), status
+
+
+@app.get('/modules/ibs/media/<name>')
+@login_required
+def ibs_media(name):
+    from flask import send_from_directory
+
+    if name not in ibs.EXERCISE_IMAGES:
+        abort(404)
+    return send_from_directory(ibs.MODULE_DIR, name, mimetype='image/webp', max_age=86400)
+
+
+@app.route('/modules/anxiety', methods=['GET', 'POST'])
+@login_required
+def anxiety_tracker():
+    if not module_enabled(ANXIETY):
+        return redirect(url_for('install', app_name_file=ANXIETY))
+    tab = request.values.get('tab', 'track')
+    period = request.values.get('range', '30d')
+    if tab not in anxiety.TABS or period not in measurements.RANGES:
+        abort(404)
+    now = datetime.now().replace(second=0, microsecond=0).isoformat(timespec='minutes')
+    values = {'taken': now, 'suds': None, 'suds_after': None, 'trigger': '', 'thought': '', 'helpers': [], 'note': ''}
+    answers = [None] * len(anxiety.GAD7_QUESTIONS)
+    coach = {'thought': '', 'reply': None, 'offline': False, 'crisis': False}
+    error, status = None, 200
+    if request.method == 'POST':
+        action = request.form.get('action')
+        back = redirect(url_for('anxiety_tracker', tab=tab, range=period), code=303)
+        if action == 'disable':
+            db.session.delete(db.session.get(EnabledModule, (current_user.id, ANXIETY)))
+            db.session.commit()
+            flash('Anxiety module removed from Home. Your entries are saved.')
+            return redirect(url_for('home'), code=303)
+        elif action == 'delete':
+            model = Gad7Result if tab == 'gad7' else AnxietyEntry
+            entry = model.query.filter_by(id=request.form.get('id', type=int), user_id=current_user.id).first_or_404()
+            db.session.delete(entry)
+            db.session.commit()
+            flash('Entry deleted.')
+            return back
+        elif action == 'suds' and tab == 'track':
+            values.update({key: request.form.get(key, '').strip() for key in ('taken', 'trigger', 'thought', 'note')})
+            values.update({'suds': request.form.get('suds', type=int), 'suds_after': request.form.get('suds_after', type=int),
+                           'helpers': [key for key in anxiety.HELPERS if key in request.form.getlist('helpers')]})
+            try:
+                taken = datetime.fromisoformat(values['taken'])
+            except ValueError:
+                error, status = 'Enter the date and time.', 400
+            else:
+                if taken > datetime.now() + timedelta(days=1):
+                    error, status = 'Enter a date and time that is not in the future.', 400
+                elif values['suds'] not in anxiety.SUDS_LEVELS:
+                    error, status = 'Choose how distressed you feel, from 0 to 100.', 400
+                elif values['suds_after'] is not None and values['suds_after'] not in anxiety.SUDS_LEVELS:
+                    error, status = 'Choose your distress after coping, from 0 to 100.', 400
+                elif len(values['trigger']) > 200 or len(values['thought']) > 1000 or len(values['note']) > 1000:
+                    error, status = 'Keep the trigger under 200 characters and notes under 1,000.', 400
+                else:
+                    db.session.add(AnxietyEntry(user_id=current_user.id, taken=taken, suds=values['suds'],
+                                                suds_after=values['suds_after'], trigger=values['trigger'],
+                                                thought=values['thought'], helpers=','.join(values['helpers']),
+                                                note=values['note']))
+                    db.session.commit()
+                    if anxiety.CRISIS.search(values['thought'] + ' ' + values['note'] + ' ' + values['trigger']):
+                        flash(anxiety.CRISIS_TEXT)
+                    flash('Saved.')
+                    return back
+        elif action == 'gad7' and tab == 'gad7':
+            answers = [request.form.get(f'q{index}', type=int) for index in range(len(anxiety.GAD7_QUESTIONS))]
+            if any(answer not in range(4) for answer in answers):
+                error, status = 'Answer all seven questions.', 400
+            else:
+                score = sum(answers)
+                db.session.add(Gad7Result(user_id=current_user.id, taken=datetime.now().replace(microsecond=0),
+                                          answers=''.join(map(str, answers)), score=score))
+                db.session.commit()
+                strongest = [anxiety.GAD7_QUESTIONS[index] for index, answer in enumerate(answers) if answer >= 2][:3]
+                try:
+                    coach['reply'] = gad7_support(score, anxiety.gad7_severity(score)[1], strongest)
+                    if score >= 10:
+                        coach['reply'] += ('\n\nWith a score of 10 or more, it is worth talking with a clinician. '
+                                           'CBT and other treatments work well for anxiety.')
+                except ModelUnavailable:
+                    coach['reply'] = anxiety.gad7_fallback(score)
+                    coach['offline'] = True
+                coach['score'] = score
+        elif action == 'reframe' and tab == 'tools':
+            coach['thought'] = request.form.get('thought', '').strip()[:500]
+            if not coach['thought']:
+                error, status = 'Write the thought that is bothering you.', 400
+            else:
+                coach['crisis'] = bool(anxiety.CRISIS.search(coach['thought']))
+                try:
+                    coach['reply'] = reframe_thought(coach['thought'])
+                except ModelUnavailable:
+                    coach['reply'] = anxiety.reframe_fallback(coach['thought'])
+                    coach['offline'] = True
+        else:
+            abort(400)
+    days = measurements.RANGES[period][1]
+    since = datetime.now() - timedelta(days=days) if days else datetime.min
+    entries = AnxietyEntry.query.filter(AnxietyEntry.user_id == current_user.id, AnxietyEntry.taken >= since) \
+        .order_by(AnxietyEntry.taken, AnxietyEntry.id).all()
+    results = Gad7Result.query.filter(Gad7Result.user_id == current_user.id, Gad7Result.taken >= since) \
+        .order_by(Gad7Result.taken, Gad7Result.id).all()
+    last_gad7 = Gad7Result.query.filter_by(user_id=current_user.id).order_by(Gad7Result.taken.desc()).first()
+    graph, insights, listed = None, [], []
+    if tab == 'track':
+        graph, insights, listed = anxiety.suds_chart(entries), anxiety.suds_insights(entries, last_gad7), entries
+    elif tab == 'gad7':
+        graph, insights, listed = anxiety.gad7_chart(results), anxiety.gad7_insights(results), results
+    return render_template('anxiety.html', active='home', tab=tab, period=period, graph=graph, insights=insights,
+                           entries=list(reversed(listed))[:60], values=values, answers=answers, coach=coach,
+                           error=error, m=measurements, anx=anxiety,
+                           add_open=bool(error) or (tab == 'track' and not listed)), status
+
+
+@app.get('/modules/anxiety/media/<name>')
+@login_required
+def anxiety_media(name):
+    from flask import send_from_directory
+
+    if name not in anxiety.MEDIA:
+        abort(404)
+    return send_from_directory(anxiety.MEDIA_DIR, name, max_age=86400)
+
+
+@app.route('/modules/strep', methods=['GET', 'POST'])
+@login_required
+def strep_tracker():
+    if not module_enabled(STREP):
+        return redirect(url_for('install', app_name_file=STREP))
+    tab = request.values.get('tab', 'check')
+    period = request.values.get('range', '30d')
+    if tab not in strep.TABS or period not in measurements.RANGES:
+        abort(404)
+    now = datetime.now().replace(second=0, microsecond=0).isoformat(timespec='minutes')
+    latest_log = StrepLog.query.filter_by(user_id=current_user.id).order_by(StrepLog.taken.desc()).first()
+    unit = latest_log.temp_unit if latest_log else 'C'
+    values = {'taken': now, 'temp': '', 'unit': unit, 'pain': None, 'symptoms': [], 'test': '', 'antibiotic': False, 'note': ''}
+    check = {'age': None, 'criteria': [], 'history': False, 'red_flags': []}
+    coach = {'question': '', 'reply': None, 'offline': False, 'result': None}
+    error, status = None, 200
+    if request.method == 'POST':
+        action = request.form.get('action')
+        back = redirect(url_for('strep_tracker', tab=tab, range=period), code=303)
+        if action == 'disable':
+            db.session.delete(db.session.get(EnabledModule, (current_user.id, STREP)))
+            db.session.commit()
+            flash('Strep throat module removed from Home. Your entries are saved.')
+            return redirect(url_for('home'), code=303)
+        elif action == 'delete':
+            model = StrepCheck if tab == 'check' else StrepLog
+            entry = model.query.filter_by(id=request.form.get('id', type=int), user_id=current_user.id).first_or_404()
+            db.session.delete(entry)
+            db.session.commit()
+            flash('Entry deleted.')
+            return back
+        elif action == 'check' and tab == 'check':
+            check = {'age': request.form.get('age'), 'criteria': [key for key in strep.CRITERIA if key in request.form.getlist('criteria')],
+                     'history': request.form.get('history') == '1',
+                     'red_flags': [key for key in strep.RED_FLAGS if key in request.form.getlist('red_flags')]}
+            if check['age'] not in strep.AGES:
+                error, status = 'Choose an age range.', 400
+            else:
+                result = strep.assess(check['age'], check['criteria'], check['history'], check['red_flags'])
+                db.session.add(StrepCheck(user_id=current_user.id, taken=datetime.now().replace(microsecond=0),
+                                          age=check['age'], criteria=','.join(check['criteria']), history=check['history'],
+                                          red_flags=','.join(check['red_flags']), score=result['score']))
+                db.session.commit()
+                coach['result'] = result
+                try:
+                    coach['reply'] = strep_support({'score': result['score'], 'chance': result['chance'],
+                                                    'advice': result['advice'], 'age': strep.AGES[check['age']][0],
+                                                    'signs': [strep.CRITERIA[key] for key in check['criteria']]})
+                except ModelUnavailable:
+                    coach['reply'] = strep.check_fallback(result)
+                    coach['offline'] = True
+        elif action == 'log' and tab == 'track':
+            values.update({'taken': request.form.get('taken', now).strip(), 'temp': request.form.get('temp', '').strip(),
+                           'unit': request.form.get('unit', 'C'), 'pain': request.form.get('pain', type=int),
+                           'symptoms': [key for key in strep.DIARY_SYMPTOMS if key in request.form.getlist('symptoms')],
+                           'test': request.form.get('test', ''), 'antibiotic': request.form.get('antibiotic') == '1',
+                           'note': request.form.get('note', '').strip()})
+            try:
+                try:
+                    taken = datetime.fromisoformat(values['taken'])
+                except ValueError:
+                    raise ValueError('Enter the date and time.') from None
+                if taken > datetime.now() + timedelta(days=1):
+                    raise ValueError('Enter a date and time that is not in the future.')
+                if values['unit'] not in ('C', 'F') or values['test'] not in strep.TESTS:
+                    raise ValueError('Choose a temperature unit and test result from the lists.')
+                temp_c = None
+                if values['temp']:
+                    try:
+                        reading = float(values['temp'])
+                    except ValueError:
+                        raise ValueError('Enter the temperature as a number.') from None
+                    temp_c = (reading - 32) * 5 / 9 if values['unit'] == 'F' else reading
+                    if not 34 <= temp_c <= 43:
+                        raise ValueError('Enter a temperature between 34 and 43 °C (93 and 109 °F).')
+                if values['pain'] is not None and not 0 <= values['pain'] <= 10:
+                    raise ValueError('Rate throat pain from 0 to 10.')
+                if len(values['note']) > 1000:
+                    raise ValueError('Keep the note under 1,000 characters.')
+                if temp_c is None and values['pain'] is None and not values['symptoms'] and not values['test'] \
+                        and not values['antibiotic'] and not values['note']:
+                    raise ValueError('Add a temperature, throat pain, a symptom, or a test result.')
+            except ValueError as issue:
+                error, status = str(issue), 400
+            else:
+                db.session.add(StrepLog(user_id=current_user.id, taken=taken, temp_c=round(temp_c, 2) if temp_c else None,
+                                        temp_unit=values['unit'], pain=values['pain'], symptoms=','.join(values['symptoms']),
+                                        test=values['test'], antibiotic=values['antibiotic'], note=values['note']))
+                db.session.commit()
+                flash('Saved.')
+                return back
+        elif action == 'ask' and tab == 'learn':
+            coach['question'] = request.form.get('question', '').strip()[:300]
+            if not coach['question']:
+                error, status = 'Type a question.', 400
+            else:
+                try:
+                    coach['reply'] = strep_question(coach['question'], strep.FACTS)
+                except ModelUnavailable:
+                    coach['reply'] = 'The local model isn’t available right now. The chapters below cover the basics.'
+                    coach['offline'] = True
+        else:
+            abort(400)
+    days = measurements.RANGES[period][1]
+    since = datetime.now() - timedelta(days=days) if days else datetime.min
+    logs = StrepLog.query.filter(StrepLog.user_id == current_user.id, StrepLog.taken >= since) \
+        .order_by(StrepLog.taken, StrepLog.id).all()
+    checks = StrepCheck.query.filter_by(user_id=current_user.id).order_by(StrepCheck.taken.desc()).limit(20).all()
+    graph, bands, insights = None, [], []
+    if tab == 'track':
+        (graph, bands), insights = strep.diary_chart(logs, unit), strep.diary_insights(logs, checks[0] if checks else None, unit)
+    listed = list(reversed(logs))[:60] if tab == 'track' else checks
+    return render_template('strep.html', active='home', tab=tab, period=period, graph=graph, bands=bands, insights=insights,
+                           entries=listed, values=values, check=check, coach=coach, error=error, unit=unit,
+                           m=measurements, st=strep, add_open=bool(error) or (tab == 'track' and not logs)), status
+
+
+@app.get('/modules/strep/media/<name>')
+@login_required
+def strep_media(name):
+    from flask import send_from_directory
+
+    if name not in strep.MEDIA:
+        abort(404)
+    return send_from_directory(strep.MEDIA_DIR, name, max_age=86400)
+
+
 @app.get('/specialties')
 @login_required
 def specialty_catalog():
@@ -1905,19 +2561,9 @@ def specialty_agent(agent):
 @app.get('/pi')
 @login_required
 def pi():
-    return render_template('module_catalog.html', active='home', modules=MODULES,
-                           immunization_enabled=immunization_enabled())
-
-
-@app.get('/install_module/<path:filename>')
-@login_required
-def serve_install_module(filename):
-    from flask import send_from_directory
-
-    path = Path(filename)
-    if len(path.parts) != 2 or path.parts[0] not in MODULES or path.name not in {'Info.js', 'pic1.png', 'pic2.png'}:
-        abort(404)
-    return send_from_directory(BASE_DIR / 'install_module', filename)
+    enabled = {entry.module for entry in EnabledModule.query.filter_by(user_id=current_user.id)}
+    return render_template('module_catalog.html', active='home', modules=MODULES, native=NATIVE_MODULES,
+                           enabled=enabled)
 
 
 @app.get('/install')
@@ -1928,43 +2574,20 @@ def install():
         abort(404)
     name, description = MODULES[module]
     return render_template('install.html', active='home', module=module, name=name, description=description,
-                           native=module == IMMUNIZATION, enabled=module == IMMUNIZATION and immunization_enabled(),
-                           legacy_available=legacy_modules_available())
-
-
-def legacy_modules_available():
-    return os.environ.get('DARNAHI_CONTAINER') != '1' and shutil.which('docker') is not None and os.uname().sysname == 'Linux'
+                           native=NATIVE_MODULES[module], enabled=module_enabled(module))
 
 
 @app.post('/execute_script')
 @login_required
 def execute_script():
-    from sys import executable
-
+    """Add a built-in module to this account's Home."""
     module = request.form.get('module', '')
-    if module not in MODULES:
+    if module not in NATIVE_MODULES:
         abort(404)
-    if module == IMMUNIZATION:
-        db.session.execute(insert(EnabledModule).values(user_id=current_user.id, module=module).on_conflict_do_nothing())
-        db.session.commit()
-        flash('Wellness tracker enabled. You can also open it from Home.')
-        return redirect(url_for('immunization_tracker'), code=303)
-    if current_user.username != 'ADMIN':
-        abort(403)
-    if not legacy_modules_available():
-        flash('This module requires Docker on a native Linux installation.')
-        return redirect(url_for('install', app_name_file=module), code=303)
-    command = [executable, str(BASE_DIR / 'install_module' / module / f'{module}.py')]
-    try:
-        result = subprocess.run(command, cwd=BASE_DIR, env={**os.environ, 'URL': request.url_root.rstrip('/')},
-                                stdin=subprocess.DEVNULL, capture_output=True, timeout=120)
-    except (OSError, subprocess.TimeoutExpired):
-        result = None
-    if result and result.returncode == 0:
-        flash('Installation finished.')
-    else:
-        flash('Installation could not finish. Check the module’s server requirements.')
-    return redirect(url_for('install', app_name_file=module), code=303)
+    db.session.execute(insert(EnabledModule).values(user_id=current_user.id, module=module).on_conflict_do_nothing())
+    db.session.commit()
+    flash(f'{MODULES[module][0]} added to Home.')
+    return redirect(url_for(NATIVE_MODULES[module]), code=303)
 
 
 @app.errorhandler(400)

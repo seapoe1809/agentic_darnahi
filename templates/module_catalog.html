@@ -3,10 +3,10 @@
 {% block main %}
 <a class="text-link" href="{{ url_for('home') }}">← Home</a>
 <h1>Optional modules</h1>
-<p>Enable the Wellness tracker for your account or browse other server tools.</p>
+<p>Add trackers to your Home. Each account keeps its own entries.</p>
 <div class="tool-grid">
   {% for key, (name, description) in modules.items() %}
-  <a class="tile" href="{{ url_for('immunization_tracker') if key == 'Immunization_Tracker' and immunization_enabled else url_for('install', app_name_file=key) }}"><strong>{{ name }}</strong><span>{{ description }}</span></a>
+  <a class="tile" href="{{ url_for(native[key]) if key in enabled else url_for('install', app_name_file=key) }}"><strong>{{ name }}{% if key in enabled %} <span class="done-label">· On Home</span>{% endif %}</strong><span>{{ description }}</span></a>
   {% endfor %}
   <a class="tile" href="{{ url_for('pabv') }}"><strong>Patient portals</strong><span>Open your provider’s portal.</span></a>
 </div>

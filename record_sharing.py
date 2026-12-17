@@ -80,7 +80,8 @@ def indexed_pdf(pdfs):
                         for page_number in range(min(source.page_count, 3)):
                             excerpt = ' '.join(source[page_number].get_text().split())
                             if excerpt:
-                                summary = f'Excerpt: {re.split(r"(?<=[.!?])\s+", excerpt, maxsplit=1)[0]}'
+                                first_sentence = re.split(r'(?<=[.!?])\s+', excerpt, maxsplit=1)[0]
+                                summary = f'Excerpt: {first_sentence}'
                                 break
                     target = merged.page_count
                     merged.insert_pdf(source)

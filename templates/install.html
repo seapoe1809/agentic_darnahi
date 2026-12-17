@@ -5,19 +5,17 @@
 <h1>{{ name }}</h1>
 <p>{{ description }}</p>
 {% if enabled %}
-<a class="button primary" href="{{ url_for('immunization_tracker') }}">Open wellness tracker</a>
-{% elif not native and not legacy_available %}
-<p>This module requires Docker on a native Linux installation.</p>
-{% elif native or current_user.username == 'ADMIN' %}
+<a class="button primary" href="{{ url_for(native) }}">Open {{ name | lower }}</a>
+{% else %}
 <form class="panel stack" action="{{ url_for('execute_script') }}" method="post">
   <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
   <input type="hidden" name="module" value="{{ module }}">
-  {% if native %}
+  {% if module == 'Immunization_Tracker' %}
   <p>Enable this tracker for your account. It appears on Home and lets Darnabot show your recorded immunizations.</p>
   {% else %}
-  <p>Installation runs this module’s bundled installer on the home server.</p>
+  <p>Adds a {{ name }} button to your Home. Entries are stored only in your account.</p>
   {% endif %}
-  <button class="primary" type="submit">Install {{ name }}</button>
+  <button class="primary" type="submit">Add to Home</button>
 </form>
 {% endif %}
 {% endblock %}

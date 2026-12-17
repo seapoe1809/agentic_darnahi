@@ -67,23 +67,27 @@ async def exchange(environment, calls):
         raise HealthReadUnavailable('Unexpected MCP SDK protocol')
     params = StdioServerParameters(command=sys.executable, args=[str(Path(__file__).resolve())],
                                   env=environment, cwd=ROOT)
+
+    async def run():
+        with open(os.devnull, 'w') as diagnostics:
+            async with stdio_client(params, errlog=diagnostics) as (reader, writer):
+                async with ClientSession(reader, writer) as session:
+                    if (await session.initialize()).protocolVersion != PROTOCOL:
+                        raise HealthReadUnavailable('Unexpected MCP protocol')
+                    if calls is None:
+                        return (await session.list_tools()).tools
+                    results = []
+                    for name, arguments in calls:
+                        result = await session.call_tool(name, arguments)
+                        if result.isError or result.structuredContent is None:
+                            raise HealthReadUnavailable('The requested records could not be read')
+                        results.append(result.structuredContent)
+                    return results
+
     try:
-        async with asyncio.timeout(10):
-            with open(os.devnull, 'w') as diagnostics:
-                async with stdio_client(params, errlog=diagnostics) as (reader, writer):
-                    async with ClientSession(reader, writer) as session:
-                        if (await session.initialize()).protocolVersion != PROTOCOL:
-                            raise HealthReadUnavailable('Unexpected MCP protocol')
-                        if calls is None:
-                            return (await session.list_tools()).tools
-                        results = []
-                        for name, arguments in calls:
-                            result = await session.call_tool(name, arguments)
-                            if result.isError or result.structuredContent is None:
-                                raise HealthReadUnavailable('The requested records could not be read')
-                            results.append(result.structuredContent)
-                        return results
-    except (OSError, ExceptionGroup, TimeoutError) as error:
+        # asyncio.timeout() needs Python 3.11; wait_for works on 3.10 too.
+        return await asyncio.wait_for(run(), 10)
+    except (OSError, ExceptionGroup, TimeoutError, asyncio.TimeoutError) as error:
         raise HealthReadUnavailable('The local record service is unavailable') from error
 
 

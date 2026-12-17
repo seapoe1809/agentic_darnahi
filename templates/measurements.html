@@ -1,0 +1,240 @@
+{% extends 'base.html' %}
+{% block title %}Measurement tracker · Darnahi{% endblock %}
+{% block main %}
+<a class="text-link" href="{{ url_for('home') }}">← Home</a>
+<h1>Measurement tracker</h1>
+<nav class="segmented section" aria-label="Measurement type">
+  {% for key, label in m.KINDS.items() %}
+  <a href="{{ url_for('measurement_tracker', kind=key, range=period) }}"{% if key == kind %} aria-current="page"{% endif %}>{{ label }}</a>
+  {% endfor %}
+</nav>
+
+<section class="panel chart-card" aria-labelledby="chart-title">
+  <div class="chart-head">
+    <h2 id="chart-title">{{ m.KINDS[kind] }}</h2>
+    <p class="chart-sub">{% if readings %}{{ total }} reading{{ 's' if total != 1 }} · latest {{ m.stamp(readings[0].taken) }}{% else %}No readings in this period{% endif %}</p>
+  </div>
+  <details class="add-reading"{% if add_open %} open{% endif %}>
+    <summary class="add-button" aria-label="Add a {{ m.KINDS[kind] | lower }} reading" title="Add a reading"><span aria-hidden="true">+</span></summary>
+    <form class="stack add-form" method="post" action="{{ url_for('measurement_tracker', kind=kind, range=period) }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <input type="hidden" name="action" value="add">
+      <label>Date and time
+        <input type="datetime-local" name="taken" value="{{ values.taken }}" required data-now>
+      </label>
+      {% if kind == 'bp' %}
+      <div class="field-pair">
+        <label>Systolic (top)
+          <input type="number" name="value" value="{{ values.value }}" inputmode="numeric" min="60" max="260" step="1" required placeholder="120">
+        </label>
+        <label>Diastolic (bottom)
+          <input type="number" name="value2" value="{{ values.value2 }}" inputmode="numeric" min="30" max="160" step="1" required placeholder="80">
+        </label>
+      </div>
+      {% elif kind == 'glucose' %}
+      <div class="field-pair">
+        <label>Glucose
+          <input type="number" name="value" value="{{ values.value }}" inputmode="decimal" min="1" max="600" step="any" required placeholder="95">
+        </label>
+        <label>Unit
+          <select name="unit">
+            {% for unit in ('mg/dL', 'mmol/L') %}<option{% if values.unit == unit %} selected{% endif %}>{{ unit }}</option>{% endfor %}
+          </select>
+        </label>
+      </div>
+      <label>When
+        <select name="context">
+          {% for key, label in m.GLUCOSE_CONTEXTS.items() %}<option value="{{ key }}"{% if values.context == key %} selected{% endif %}>{{ label }}</option>{% endfor %}
+        </select>
+      </label>
+      {% else %}
+      <div class="field-pair">
+        <label>Weight
+          <input type="number" name="value" value="{{ values.value }}" inputmode="decimal" min="1" max="900" step="any" required placeholder="{{ '160' if values.unit == 'lb' else '72' }}">
+        </label>
+        <label>Unit
+          <select name="unit">
+            {% for unit in ('kg', 'lb') %}<option{% if values.unit == unit %} selected{% endif %}>{{ unit }}</option>{% endfor %}
+          </select>
+        </label>
+      </div>
+      {% endif %}
+      <button class="primary" type="submit">Save reading</button>
+    </form>
+  </details>
+
+  <nav class="range-chips" aria-label="Time range">
+    {% for key, label in m.RANGE_CHIPS.items() %}
+    <a href="{{ url_for('measurement_tracker', kind=kind, range=key) }}" aria-label="{{ m.RANGES[key][0] }}"{% if key == period %} aria-current="page"{% endif %}>{{ label }}</a>
+    {% endfor %}
+  </nav>
+
+  {% if graph %}
+  <figure class="measure-figure">
+    <svg class="measure-chart" viewBox="0 0 {{ graph.width }} {{ graph.height }}" role="img" aria-labelledby="chart-title chart-desc">
+      <desc id="chart-desc">{{ m.KINDS[kind] }} readings over {{ m.RANGES[period][0] | lower }}{% if graph.bands %}, with the usual range shaded green{% endif %}. Each reading is also listed below.</desc>
+      {% for band in graph.bands %}
+      <rect class="{{ band.css }}" x="{{ graph.left }}" y="{{ band.y }}" width="{{ graph.right - graph.left }}" height="{{ band.height }}" rx="3"><title>{{ band.label }}</title></rect>
+      {% endfor %}
+      {% for tick in graph.y_ticks %}
+      <line class="grid" x1="{{ graph.left }}" x2="{{ graph.right }}" y1="{{ tick.y }}" y2="{{ tick.y }}"></line>
+      <text class="tick" x="{{ graph.left - 6 }}" y="{{ tick.y + 3.5 }}" text-anchor="end">{{ tick.label }}</text>
+      {% endfor %}
+      {% for tick in graph.x_ticks %}
+      <text class="tick" x="{{ tick.x }}" y="{{ graph.bottom + 18 }}" text-anchor="{{ tick.anchor }}">{{ tick.label }}</text>
+      {% endfor %}
+      {% for line in graph.lines %}
+      <g class="series {{ line.css }}">
+        <linearGradient id="fill-{{ loop.index }}" x1="0" x2="0" y1="0" y2="1">
+          <stop offset="0" stop-color="currentColor" stop-opacity=".22"></stop>
+          <stop offset="1" stop-color="currentColor" stop-opacity="0"></stop>
+        </linearGradient>
+        {% if line.area %}<path class="area" d="{{ line.area }}" fill="url(#fill-{{ loop.index }})"></path>{% endif %}
+        <path class="stroke" d="{{ line.path }}"></path>
+        {% for point in line.points %}
+        <g class="point" data-readout="{{ point.title }}">
+          <circle class="hit" cx="{{ point.x }}" cy="{{ point.y }}" r="11"></circle>
+          <circle class="dot" cx="{{ point.x }}" cy="{{ point.y }}" r="3.6"></circle>
+          <title>{{ point.title }}</title>
+        </g>
+        {% endfor %}
+      </g>
+      {% endfor %}
+    </svg>
+    <figcaption class="chart-readout" aria-live="polite" data-chart-readout>{{ graph.lines[0].points[-1].title }}</figcaption>
+  </figure>
+  <ul class="chart-legend">
+    {% if graph.lines | length > 1 %}{% for line in graph.lines %}<li><span class="swatch {{ line.css }}" aria-hidden="true"></span>{{ line.label }}</li>{% endfor %}{% endif %}
+    {% for band in bands %}<li><span class="swatch {{ band[2] }}" aria-hidden="true"></span>{{ band[3] }}</li>{% endfor %}
+  </ul>
+  {% else %}
+  <p class="chart-empty">Tap <strong>+</strong> to add your first {{ m.KINDS[kind] | lower }} reading{% if total %}, or choose a longer time range{% endif %}.</p>
+  {% endif %}
+</section>
+
+{% if insights %}
+<section class="section" aria-labelledby="insights-title">
+  <h2 id="insights-title">Insights</h2>
+  <ul class="insight-list">
+    {% for item in insights %}<li class="insight {{ item.tone }}">{{ item.text }}</li>{% endfor %}
+  </ul>
+  <p class="fine-print">Based on general adult ranges. Your clinician may set different targets for you.</p>
+</section>
+{% endif %}
+
+{% if kind in ('weight', 'glucose') %}
+<section class="section panel coach" id="coach" aria-labelledby="coach-title">
+  <div class="coach-head">
+    {% include 'darnabot_avatar.html' %}
+    <div>
+      <h2 id="coach-title">Darnabot</h2>
+      <p>{% if kind == 'weight' %}Want a weekly exercise plan? Tell me which days work for you.{% else %}Ask me about a food’s glycemic index, or how to swap a high-GI food.{% endif %}</p>
+    </div>
+  </div>
+  <form class="stack" method="post" action="{{ url_for('measurement_tracker', kind=kind, range=period, _anchor='coach') }}" data-local-work>
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    {% if kind == 'weight' %}
+    <input type="hidden" name="action" value="exercise">
+    <fieldset class="day-chips">
+      <legend>Days that work</legend>
+      {% for day in m.WEEKDAYS %}
+      <label><input type="checkbox" name="days" value="{{ day }}"{% if day in coach.days %} checked{% endif %}><span aria-hidden="true">{{ day[:3] }}</span><span class="visually-hidden">{{ day }}</span></label>
+      {% endfor %}
+    </fieldset>
+    <label>Minutes each day
+      <select name="minutes">
+        {% for minutes in m.EXERCISE_MINUTES %}<option value="{{ minutes }}"{% if minutes == coach.minutes %} selected{% endif %}>{{ minutes }} minutes</option>{% endfor %}
+      </select>
+    </label>
+    <label>Anything I should know? <small>(optional)</small>
+      <textarea name="note" rows="2" maxlength="300" placeholder="For example: sore knees, I enjoy swimming">{{ coach.note }}</textarea>
+    </label>
+    <button class="primary" type="submit" data-local-progress="Darnabot is building your plan…">Build my plan</button>
+    {% else %}
+    <input type="hidden" name="action" value="glycemic">
+    <label>Your question
+      <textarea name="question" rows="2" maxlength="300" required placeholder="For example: is basmati rice better than white rice?">{{ coach.question }}</textarea>
+    </label>
+    <button class="primary" type="submit" data-local-progress="Darnabot is checking the glycemic index list…">Ask Darnabot</button>
+    {% endif %}
+    <p class="notice" role="status" data-local-status hidden></p>
+  </form>
+  {% if coach.reply %}
+  <div class="coach-reply" role="status">
+    <h3>{{ 'Your weekly plan' if kind == 'weight' else 'Darnabot’s answer' }}</h3>
+    <p class="note-body">{{ coach.reply }}</p>
+    {% if coach.offline %}<p class="fine-print">The local model wasn’t available, so this {{ 'is a basic plan' if kind == 'weight' else 'comes straight from the glycemic index list' }}.</p>{% endif %}
+  </div>
+  {% endif %}
+  {% if kind == 'glucose' %}
+  <details>
+    <summary>High glycemic index foods</summary>
+    <ul class="gi-list">
+      {% for food in m.glycemic_foods() if food.gi >= 70 %}<li><strong>{{ food.food }}</strong> <span>GI ~{{ food.gi }} · {{ food.swap }}</span></li>{% endfor %}
+    </ul>
+    <p class="fine-print">Approximate values from international GI tables. Portion size and what you eat with a food also matter.</p>
+  </details>
+  {% endif %}
+</section>
+{% endif %}
+
+{% if kind == 'weight' %}
+<details class="panel section">
+  <summary>Height{% if setting.height_cm %}: {{ m.fmt(setting.height_cm, 1) }} cm{% endif %}</summary>
+  <form class="stack" method="post" action="{{ url_for('measurement_tracker', kind=kind, range=period) }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <input type="hidden" name="action" value="height">
+    <div class="field-pair">
+      <label>Height
+        <input type="number" name="height" inputmode="decimal" step="any" min="20" max="250" required value="{{ m.fmt(setting.height_cm, 1) if setting.height_cm else '' }}">
+      </label>
+      <label>Unit
+        <select name="height_unit"><option value="cm">cm</option><option value="in">in</option></select>
+      </label>
+    </div>
+    <button type="submit">Save height</button>
+  </form>
+</details>
+{% endif %}
+
+{% if kind == 'glucose' %}
+<form class="panel section stack" method="post" action="{{ url_for('measurement_tracker', kind=kind, range=period) }}">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <input type="hidden" name="action" value="diabetes">
+  <input type="hidden" name="diabetic" value="{{ '0' if diabetic else '1' }}">
+  <p>{% if diabetic %}Using the diabetes target range: 90–130 mg/dL before meals, below 180 after meals.{% else %}Using the usual range for people without diabetes: 70–99 mg/dL fasting, below 140 after meals.{% endif %}</p>
+  <button type="submit">{{ 'Use the range for people without diabetes' if diabetic else 'I have diabetes: use 90–130' }}</button>
+</form>
+{% endif %}
+
+{% if readings %}
+<section class="section" aria-labelledby="readings-title">
+  <h2 id="readings-title">Readings</h2>
+  <ul class="record-list">
+    {% for reading in readings %}
+    <li class="reading-row">
+      <span class="reading-value">
+        {% if kind == 'bp' %}{{ m.fmt(reading.value) }}/{{ m.fmt(reading.value2) }} <small>mmHg</small>
+        {% elif kind == 'glucose' %}{{ m.fmt(reading.value) }} <small>mg/dL · {{ m.GLUCOSE_CONTEXTS.get(reading.context, 'Other time') | lower }}</small>
+        {% else %}{{ m.fmt(m.weight_display(reading.value, setting.weight_unit), 1) }} <small>{{ setting.weight_unit }}</small>{% endif %}
+      </span>
+      <time datetime="{{ reading.taken.isoformat() }}">{{ m.stamp(reading.taken) }}</time>
+      <form method="post" action="{{ url_for('measurement_tracker', kind=kind, range=period) }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <input type="hidden" name="action" value="delete">
+        <input type="hidden" name="id" value="{{ reading.id }}">
+        <button class="delete-reading" type="submit" aria-label="Delete reading from {{ m.stamp(reading.taken) }}" data-confirm="Delete this reading?">×</button>
+      </form>
+    </li>
+    {% endfor %}
+  </ul>
+</section>
+{% endif %}
+
+<form class="section" method="post" action="{{ url_for('measurement_tracker') }}">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <input type="hidden" name="action" value="disable">
+  <button type="submit">Remove from Home</button>
+  <p class="fine-print">Your readings stay saved and return if you add the tracker again.</p>
+</form>
+{% endblock %}

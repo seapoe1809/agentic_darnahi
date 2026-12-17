@@ -27,9 +27,21 @@
     {% if immunization_enabled %}{% set tools = tools + [
       ('immunization_tracker', 'Wellness tracker', 'Log vaccinations and wellness reports.', '✓', 'aqua')
     ] %}{% endif %}
+    {% if measurements_enabled %}{% set tools = tools + [
+      ('measurement_tracker', 'Measurement tracker', 'Log weight, blood pressure, and glucose.', '♡', 'peach')
+    ] %}{% endif %}
+    {% if ibs_enabled %}{% set tools = tools + [
+      ('ibs_tracker', 'IBS tracker', 'Log meals and symptoms, and check FODMAP foods.', '❀', 'violet')
+    ] %}{% endif %}
+    {% if anxiety_enabled %}{% set tools = tools + [
+      ('anxiety_tracker', 'Anxiety', 'Track distress, check in with GAD-7, and use calming tools.', '☁', 'aqua')
+    ] %}{% endif %}
+    {% if strep_enabled %}{% set tools = tools + [
+      ('strep_tracker', 'Strep throat', 'Check the chance of strep and keep a sore-throat diary.', '✚', 'peach')
+    ] %}{% endif %}
     {% set tools = tools + [
       ('specialty_catalog', 'Specialty agents', 'Review selected records and prepare for a visit.', '✦', 'violet'),
-      ('pi', 'Optional modules', 'Browse tools you can install on your server.', '⋯', 'peach')
+      ('pi', 'Optional modules', 'Add trackers to your Home.', '⋯', 'peach')
     ] %}
     {% for endpoint, label, description, icon, color in tools %}
     <a class="tile" href="{{ url_for(endpoint) }}">

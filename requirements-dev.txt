@@ -1,0 +1,2 @@
+# Test-only tools for harnesses/e2e_check.py. The app itself does not need these.
+playwright>=1.50

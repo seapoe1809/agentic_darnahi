@@ -1,0 +1,335 @@
+{% extends 'base.html' %}
+{% block title %}Anxiety · Darnahi{% endblock %}
+{% block main %}
+<a class="text-link" href="{{ url_for('home') }}">← Home</a>
+<h1>Anxiety</h1>
+<nav class="segmented section" aria-label="Anxiety sections">
+  {% for key, label in anx.TABS.items() %}
+  <a href="{{ url_for('anxiety_tracker', tab=key, range=period) }}"{% if key == tab %} aria-current="page"{% endif %}>{{ label }}</a>
+  {% endfor %}
+</nav>
+{% if tab != 'tools' %}
+<p class="sos-link"><a class="button" href="{{ url_for('anxiety_tracker', tab='tools', _anchor='sos') }}">Feeling overwhelmed? Start the 2-step SOS</a></p>
+{% endif %}
+
+{% macro chart_figure(graph, description) %}
+<figure class="measure-figure">
+  <svg class="measure-chart" viewBox="0 0 {{ graph.width }} {{ graph.height }}" role="img" aria-labelledby="chart-title chart-desc">
+    <desc id="chart-desc">{{ description }} Each entry is also listed below.</desc>
+    {% for band in graph.bands %}
+    <rect class="{{ band.css }}" x="{{ graph.left }}" y="{{ band.y }}" width="{{ graph.right - graph.left }}" height="{{ band.height }}" rx="3"><title>{{ band.label }}</title></rect>
+    {% endfor %}
+    {% for tick in graph.y_ticks %}
+    <line class="grid" x1="{{ graph.left }}" x2="{{ graph.right }}" y1="{{ tick.y }}" y2="{{ tick.y }}"></line>
+    <text class="tick" x="{{ graph.left - 6 }}" y="{{ tick.y + 3.5 }}" text-anchor="end">{{ tick.label }}</text>
+    {% endfor %}
+    {% for tick in graph.x_ticks %}
+    <text class="tick" x="{{ tick.x }}" y="{{ graph.bottom + 18 }}" text-anchor="{{ tick.anchor }}">{{ tick.label }}</text>
+    {% endfor %}
+    {% for line in graph.lines %}
+    <g class="series {{ line.css }}">
+      <linearGradient id="fill-{{ loop.index }}" x1="0" x2="0" y1="0" y2="1">
+        <stop offset="0" stop-color="currentColor" stop-opacity=".22"></stop>
+        <stop offset="1" stop-color="currentColor" stop-opacity="0"></stop>
+      </linearGradient>
+      {% if line.area %}<path class="area" d="{{ line.area }}" fill="url(#fill-{{ loop.index }})"></path>{% endif %}
+      <path class="stroke" d="{{ line.path }}"></path>
+      {% for point in line.points %}
+      <g class="point" data-readout="{{ point.title }}">
+        <circle class="hit" cx="{{ point.x }}" cy="{{ point.y }}" r="11"></circle>
+        <circle class="dot" cx="{{ point.x }}" cy="{{ point.y }}" r="3.6"></circle>
+        <title>{{ point.title }}</title>
+      </g>
+      {% endfor %}
+    </g>
+    {% endfor %}
+  </svg>
+  <figcaption class="chart-readout" aria-live="polite" data-chart-readout>{{ graph.lines[0].points[-1].title }}</figcaption>
+</figure>
+<ul class="chart-legend">
+  {% if graph.lines | length > 1 %}{% for line in graph.lines %}<li><span class="swatch {{ line.css.split()[-1] }}" aria-hidden="true"></span>{{ line.label }}</li>{% endfor %}{% endif %}
+  {% for band in graph.bands %}<li><span class="swatch {{ band.css }}" aria-hidden="true"></span>{{ band.label }}</li>{% endfor %}
+</ul>
+{% endmacro %}
+
+{% macro range_chips() %}
+<nav class="range-chips" aria-label="Time range">
+  {% for key, label in m.RANGE_CHIPS.items() %}
+  <a href="{{ url_for('anxiety_tracker', tab=tab, range=key) }}" aria-label="{{ m.RANGES[key][0] }}"{% if key == period %} aria-current="page"{% endif %}>{{ label }}</a>
+  {% endfor %}
+</nav>
+{% endmacro %}
+
+{% macro insight_list(note) %}
+{% if insights %}
+<section class="section" aria-labelledby="insights-title">
+  <h2 id="insights-title">Insights</h2>
+  <ul class="insight-list">{% for item in insights %}<li class="insight {{ item.tone }}">{{ item.text }}</li>{% endfor %}</ul>
+  <p class="fine-print">{{ note }}</p>
+</section>
+{% endif %}
+{% endmacro %}
+
+{% if tab == 'track' %}
+<section class="panel chart-card" aria-labelledby="chart-title">
+  <div class="chart-head">
+    <h2 id="chart-title">Distress (SUDS)</h2>
+    <p class="chart-sub">{% if entries %}{{ entries | length }} entr{{ 'ies' if entries | length != 1 else 'y' }} · latest {{ m.stamp(entries[0].taken) }}{% else %}Nothing logged in this period{% endif %}</p>
+  </div>
+  <details class="add-reading"{% if add_open %} open{% endif %}>
+    <summary class="add-button" aria-label="Log how distressed you feel" title="Add"><span aria-hidden="true">+</span></summary>
+    <form class="stack add-form" method="post" action="{{ url_for('anxiety_tracker', tab='track', range=period) }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <input type="hidden" name="action" value="suds">
+      <label>Date and time
+        <input type="datetime-local" name="taken" value="{{ values.taken }}" required data-now>
+      </label>
+      <div class="chip-head"><span id="suds-label">Distress right now (0–100)</span>
+        <details class="info-pop">
+          <summary aria-label="About the SUDS scale">i</summary>
+          <div class="info-body">
+            <p><strong>SUDS, the Subjective Units of Distress Scale,</strong> is a quick way to rate how upset or anxious you feel right now, from 0 to 100. It is used in CBT to notice patterns and see how much a coping tool helps.</p>
+            <ul class="suds-key">{% for level, meaning in anx.SUDS_LEVELS.items() %}<li><span class="suds-dot {{ anx.suds_tone(level) }}">{{ level }}</span>{{ meaning }}</li>{% endfor %}</ul>
+          </div>
+        </details>
+      </div>
+      <fieldset class="choice-chips suds-chips" aria-labelledby="suds-label">
+        {% for level in anx.SUDS_LEVELS %}
+        <label class="{{ anx.suds_tone(level) }}" title="{{ anx.SUDS_LEVELS[level] }}"><input type="radio" name="suds" value="{{ level }}" required{% if values.suds == level %} checked{% endif %}><span>{{ level }}</span></label>
+        {% endfor %}
+      </fieldset>
+      <label>What set it off? <small>(optional)</small>
+        <input type="text" name="trigger" maxlength="200" value="{{ values.trigger }}" placeholder="For example: work email, crowded store">
+      </label>
+      <label>What went through your mind? <small>(optional)</small>
+        <textarea name="thought" rows="2" maxlength="1000" placeholder="Write the thought word for word">{{ values.thought }}</textarea>
+      </label>
+      <fieldset class="choice-chips">
+        <legend>What did you try?</legend>
+        {% for key, (label, icon) in anx.HELPERS.items() %}
+        <label><input type="checkbox" name="helpers" value="{{ key }}"{% if key in values.helpers %} checked{% endif %}><span class="chip-icon" aria-hidden="true">{{ icon }}</span><span>{{ label }}</span></label>
+        {% endfor %}
+      </fieldset>
+      <label>Distress afterward
+        <select name="suds_after">
+          <option value="">Not rated yet</option>
+          {% for level in anx.SUDS_LEVELS %}<option value="{{ level }}"{% if values.suds_after == level %} selected{% endif %}>{{ level }} · {{ anx.SUDS_LEVELS[level] | lower }}</option>{% endfor %}
+        </select>
+      </label>
+      <label>Note <small>(optional)</small>
+        <textarea name="note" rows="2" maxlength="1000">{{ values.note }}</textarea>
+      </label>
+      <button class="primary" type="submit">Save</button>
+    </form>
+  </details>
+  {{ range_chips() }}
+  {% if graph %}{{ chart_figure(graph, 'Distress from 0 to 100 over ' ~ (m.RANGES[period][0] | lower) ~ ', with calm to mild levels shaded green.') }}
+  {% else %}<p class="chart-empty">Tap <strong>+</strong> to rate how you feel right now.</p>{% endif %}
+</section>
+{{ insight_list('Patterns in your own log, not a diagnosis.') }}
+{% if entries %}
+<section class="section" aria-labelledby="entries-title">
+  <h2 id="entries-title">Entries</h2>
+  <ul class="record-list">
+    {% for entry in entries %}
+    <li class="reading-row ibs-row">
+      <span class="reading-value">
+        <span class="entry-title"><span class="suds-dot {{ anx.suds_tone(entry.suds) }}">{{ entry.suds }}</span>{% if entry.suds_after is not none %}<span aria-hidden="true">→</span><span class="suds-dot {{ anx.suds_tone(entry.suds_after) }}">{{ entry.suds_after }}</span>{% endif %}{% if entry.trigger %}<span class="entry-food">{{ entry.trigger }}</span>{% endif %}</span>
+        {% if entry.helper_keys %}<small>{% for key in entry.helper_keys %}<span aria-hidden="true">{{ anx.HELPERS[key][1] }}</span> {{ anx.HELPERS[key][0] }}{{ ', ' if not loop.last }}{% endfor %}</small>{% endif %}
+        {% if entry.thought %}<small class="entry-note">“{{ entry.thought }}”</small>{% endif %}
+        {% if entry.note %}<small class="entry-note">{{ entry.note }}</small>{% endif %}
+      </span>
+      <time datetime="{{ entry.taken.isoformat() }}">{{ m.stamp(entry.taken) }}</time>
+      <form method="post" action="{{ url_for('anxiety_tracker', tab='track', range=period) }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <input type="hidden" name="action" value="delete">
+        <input type="hidden" name="id" value="{{ entry.id }}">
+        <button class="delete-reading" type="submit" aria-label="Delete entry from {{ m.stamp(entry.taken) }}" data-confirm="Delete this entry?">×</button>
+      </form>
+    </li>
+    {% endfor %}
+  </ul>
+</section>
+{% endif %}
+
+{% elif tab == 'gad7' %}
+<section class="section panel" aria-labelledby="gad-title">
+  <h2 id="gad-title">GAD-7 check-in</h2>
+  <p>Over the <strong>last 2 weeks</strong>, how often have you been bothered by the following problems?</p>
+  <form class="stack" method="post" action="{{ url_for('anxiety_tracker', tab='gad7', range=period, _anchor='gad-result') }}" data-local-work>
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <input type="hidden" name="action" value="gad7">
+    {% for question in anx.GAD7_QUESTIONS %}
+    <label>{{ loop.index }}. {{ question }}
+      <select name="q{{ loop.index0 }}" required>
+        <option value="">Choose…</option>
+        {% set outer = loop.index0 %}
+        {% for choice in anx.GAD7_CHOICES %}<option value="{{ loop.index0 }}"{% if answers[outer] == loop.index0 %} selected{% endif %}>{{ choice }} ({{ loop.index0 }})</option>{% endfor %}
+      </select>
+    </label>
+    {% endfor %}
+    <button class="primary" type="submit" data-local-progress="Scoring, and Darnabot is writing a note for you…">See my score</button>
+    <p class="notice" role="status" data-local-status hidden></p>
+  </form>
+</section>
+{% if coach.reply %}
+{% set level, label = anx.gad7_severity(coach.score) %}
+<section class="section panel coach" id="gad-result" aria-labelledby="result-title">
+  <div class="gad-score {{ level }}">
+    <span class="gad-number">{{ coach.score }}<small>/21</small></span>
+    <span><strong id="result-title">{{ label }}</strong><span>0–4 minimal · 5–9 mild · 10–14 moderate · 15–21 severe</span></span>
+  </div>
+  <div class="gad-meter" aria-hidden="true"><span style="inline-size: {{ (coach.score / 21 * 100) | round(1) }}%"></span></div>
+  <div class="coach-head">
+    {% include 'darnabot_avatar.html' %}
+    <div><h3>Darnabot</h3><p>A few words on your score, and a short exercise to try now.</p></div>
+  </div>
+  <div class="coach-reply"><p class="note-body">{{ coach.reply }}</p>
+    {% if coach.offline %}<p class="fine-print">The local model wasn’t available, so this is Darnabot’s standard guidance.</p>{% endif %}</div>
+  <p class="fine-print">The GAD-7 is a screening tool, not a diagnosis. Please see a clinician for advice.</p>
+</section>
+{% endif %}
+<section class="panel chart-card section" aria-labelledby="chart-title">
+  <div class="chart-head"><h2 id="chart-title">Your GAD-7 scores</h2></div>
+  {{ range_chips() }}
+  {% if graph %}{{ chart_figure(graph, 'GAD-7 scores from 0 to 21 over ' ~ (m.RANGES[period][0] | lower) ~ ', with the minimal range shaded green.') }}
+  {% else %}<p class="chart-empty">Your scores will appear here. Check in every two weeks.</p>{% endif %}
+</section>
+{{ insight_list('Screening results, not a diagnosis.') }}
+{% if entries %}
+<section class="section" aria-labelledby="entries-title">
+  <h2 id="entries-title">Past check-ins</h2>
+  <ul class="record-list">
+    {% for result in entries %}
+    <li class="reading-row">
+      <span class="reading-value">{{ result.score }}/21 <small>{{ anx.gad7_severity(result.score)[1] | lower }}</small></span>
+      <time datetime="{{ result.taken.isoformat() }}">{{ m.stamp(result.taken) }}</time>
+      <form method="post" action="{{ url_for('anxiety_tracker', tab='gad7', range=period) }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <input type="hidden" name="action" value="delete">
+        <input type="hidden" name="id" value="{{ result.id }}">
+        <button class="delete-reading" type="submit" aria-label="Delete check-in from {{ m.stamp(result.taken) }}" data-confirm="Delete this check-in?">×</button>
+      </form>
+    </li>
+    {% endfor %}
+  </ul>
+</section>
+{% endif %}
+
+{% elif tab == 'tools' %}
+<section class="section" id="sos" aria-labelledby="sos-title">
+  <h2 id="sos-title">Anxiety attack? 2-step SOS</h2>
+  <p>Everything is OK. You’ve got this. This feeling is uncomfortable, and it will pass.</p>
+  <div class="exercise-grid">
+    {% for step in anx.SOS_STEPS %}
+    <article class="panel exercise">
+      <img src="{{ url_for('anxiety_media', name=step.image) }}" alt="" width="200" height="200">
+      <div class="stack">
+        <h3>{{ step.title }}</h3>
+        <ol>{% for line in step.steps %}<li>{{ line }}</li>{% endfor %}</ol>
+        <div class="actions">
+          <button type="button" data-timer="{{ step.seconds }}">Start 1 minute</button>
+          <span class="timer-readout" aria-live="polite" data-timer-readout></span>
+        </div>
+      </div>
+    </article>
+    {% endfor %}
+  </div>
+</section>
+
+<section class="section panel box-breath" aria-labelledby="box-title">
+  <h2 id="box-title">Box breathing</h2>
+  <p>Follow the dot around the square: breathe in for 4, hold for 4, breathe out for 4, hold for 4.</p>
+  <div class="box-stage" aria-hidden="true">
+    <div class="box-square"><span class="box-dot"></span></div>
+    <span class="box-label in">Breathe in</span><span class="box-label hold1">Hold</span><span class="box-label out">Breathe out</span><span class="box-label hold2">Hold</span>
+  </div>
+</section>
+
+<section class="section panel coach" id="coach" aria-labelledby="coach-title">
+  <div class="coach-head">
+    {% include 'darnabot_avatar.html' %}
+    <div>
+      <h2 id="coach-title">Work through a worry</h2>
+      <p>Write down a thought that is bothering you. Darnabot will help you check it, the CBT way.</p>
+    </div>
+  </div>
+  <form class="stack" method="post" action="{{ url_for('anxiety_tracker', tab='tools', _anchor='coach') }}" data-local-work>
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <input type="hidden" name="action" value="reframe">
+    <label>The thought
+      <textarea name="thought" rows="2" maxlength="500" required placeholder="For example: I’ll mess up the presentation and everyone will think I’m useless">{{ coach.thought }}</textarea>
+    </label>
+    <button class="primary" type="submit" data-local-progress="Darnabot is thinking it through with you…">Help me check this thought</button>
+    <p class="notice" role="status" data-local-status hidden></p>
+  </form>
+  {% if coach.crisis %}<p class="notice error" role="alert">{{ anx.CRISIS_TEXT }}</p>{% endif %}
+  {% if coach.reply %}
+  <div class="coach-reply" role="status"><h3>Darnabot</h3><p class="note-body">{{ coach.reply }}</p>
+    {% if coach.offline %}<p class="fine-print">The local model wasn’t available, so these are Darnabot’s standard questions.</p>{% endif %}</div>
+  {% endif %}
+</section>
+
+<section class="section" aria-labelledby="cbt-title">
+  <h2 id="cbt-title">CBT basics</h2>
+  <div class="panel cbt-triangle">
+    <svg viewBox="0 0 300 170" role="img" aria-labelledby="triangle-desc">
+      <desc id="triangle-desc">Thoughts, feelings, and actions each affect the other two.</desc>
+      <path class="tri" d="M150 28 L262 140 L38 140 Z"></path>
+      <g class="node"><circle cx="150" cy="28" r="24"></circle><text x="150" y="32">Thoughts</text></g>
+      <g class="node"><circle cx="262" cy="140" r="24"></circle><text x="262" y="144">Actions</text></g>
+      <g class="node"><circle cx="38" cy="140" r="24"></circle><text x="38" y="144">Feelings</text></g>
+    </svg>
+    <p>Thoughts, feelings, and actions feed each other. Change one, and the others shift too. CBT works mostly on thoughts (checking them) and actions (facing fears in small steps).</p>
+  </div>
+  <h3 class="sub-title">A thought record in 6 steps</h3>
+  <ol class="step-list">{% for title, text in anx.CBT_STEPS %}<li><strong>{{ title }}.</strong> {{ text }}</li>{% endfor %}</ol>
+  <h3 class="sub-title">Common thinking traps</h3>
+  <ul class="trap-grid">
+    {% for title, text, question in anx.THINKING_TRAPS %}<li class="panel"><strong>{{ title }}</strong><span>{{ text }}</span><em>Ask: {{ question }}</em></li>{% endfor %}
+  </ul>
+  <h3 class="sub-title">For intrusive thoughts: the 4 Rs</h3>
+  <div class="panel iarr">
+    <img src="{{ url_for('anxiety_media', name='4_step.jpeg') }}" alt="How to retrain your anxious brain: relabel, reattribute, refocus, revalue." width="225" height="225" loading="lazy">
+    <ol>{% for title, text in anx.IARR %}<li><strong>{{ title }}:</strong> {{ text }}</li>{% endfor %}</ol>
+  </div>
+  <h3 class="sub-title">Helpful habits</h3>
+  <ul class="insight-list">{% for title, text in anx.HABITS %}<li class="insight tip"><strong>{{ title }}.</strong> {{ text }}</li>{% endfor %}</ul>
+</section>
+
+<section class="section" aria-labelledby="help-title">
+  <h2 id="help-title">Get help</h2>
+  <ul class="insight-list">
+    <li class="insight alert">{{ anx.CRISIS_TEXT }}</li>
+    <li class="insight info">If anxiety gets in the way of work, school, sleep, or relationships, talk with your doctor. CBT, exposure therapy, and medications all work well.</li>
+  </ul>
+  <h3 class="sub-title">More resources</h3>
+  <ul class="link-list">{% for title, url in anx.RESOURCES %}<li><a href="{{ url }}">{{ title }}</a></li>{% endfor %}</ul>
+</section>
+
+{% else %}
+<section class="section" aria-labelledby="learn-title">
+  <h2 id="learn-title">Understand anxiety</h2>
+  <p>Tap a chapter to open it.</p>
+  {% for chapter in anx.chapters() %}
+  <details class="panel chapter"{% if loop.first %} open{% endif %}>
+    <summary>Chapter {{ loop.index }}: {{ chapter.title }}</summary>
+    <div class="chapter-body">
+      {{ chapter.html }}
+      {% for image, caption in chapter.figures %}
+      <figure><img src="{{ url_for('anxiety_media', name=image) }}" alt="" loading="lazy"><figcaption>{{ caption }}</figcaption></figure>
+      {% endfor %}
+    </div>
+  </details>
+  {% endfor %}
+  <p class="fine-print">For information only. Please see a doctor for treatment advice.</p>
+</section>
+{% endif %}
+
+<form class="section" method="post" action="{{ url_for('anxiety_tracker') }}">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <input type="hidden" name="action" value="disable">
+  <button type="submit">Remove from Home</button>
+  <p class="fine-print">Your entries stay saved and return if you add the module again.</p>
+</form>
+{% endblock %}

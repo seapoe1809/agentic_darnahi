@@ -1,0 +1,8 @@
+RADIOLOGY REPORT (SYNTHETIC)
+Patient: Jordan Sample  DOB: 1968-04-12  MRN: SYN-000142
+Exam: XR chest PA and lateral   Date: 2026-10-28
+Indication: Follow-up of right lower lobe pneumonia.
+Comparison: 2026-09-14.
+Findings: Interval resolution of the right lower lobe consolidation. No pleural effusion.
+Heart size normal. Small calcified granuloma in the left upper lobe, unchanged.
+Impression: Resolved right lower lobe pneumonia. No acute cardiopulmonary process.

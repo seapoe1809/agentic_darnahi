@@ -1,22 +1,7 @@
-#README
-This module works along with DarnaV2.5 at : https://github.com/seapoe1809/Health_server
+Anxiety module
 
-This module offers a basic overview and solution for Anxiety-OCD and related symptomatology. It enables you to understand, measure and interact all in one place. Beyond simple tools, it also features Darnabot that helps with understanding your anxiety-ocd and its management. Alongwith are some helpful links. As always its informational only and not a replacement for your doctor.
+This module is now built into Darnahi; nothing to install. Open Optional modules and choose Add to Home.
 
-What is Anxiety GAD 7 scoring?
+It tracks distress with SUDS, scores the GAD-7 with Darnabot support, and teaches CBT basics. It also has the 2-step SOS, box breathing, and the learning chapters. Each account keeps its own entries. It is informational only and not a replacement for your doctor.
 
-Darnahi anxiety scoring module offers a solution for understanding the severity of anxiety. Its based on established criteria (https://jamanetwork.com/journals/jamainternalmedicine/fullarticle/410326)
-
-
-
-HOW TO STOP THE CONTAINER: If you wish to stop the container for some reason. You could stop it from Yacht Local or go to terminal directly and type:
-
-	docker ps -a #would list the name of container
-
-To stop the container
-
-	docker stop <container>
-	
-To permanently remove the container
-
-	docker rm <container>
+The code lives in anxiety.py and templates/anxiety.html. chapters.json holds the chapter text and uploads/ holds the images.
