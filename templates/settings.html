@@ -18,7 +18,7 @@
   <div class="actions">
     <a class="button" href="{{ url_for('register') }}">Change username or password</a>
     {% if current_user.username == 'ADMIN' %}
-      <a class="button primary" href="{{ url_for('create_account') }}">Create account</a>
+      <a class="button" href="{{ url_for('create_account') }}">Create account</a>
     {% endif %}
     <form method="post" action="{{ url_for('logout') }}">
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
@@ -27,9 +27,17 @@
   </div>
 </section>
 <section class="panel stack">
-  <h2>Darnabot provider</h2>
+  <h2>Connect another device</h2>
+  <p>Scan this QR code from a device that can reach your home server.</p>
+  <img class="qr" alt="QR code for this server" width="180" height="180" src="{{ url_for('connection_qr') }}">
+</section>
+<details class="panel advanced"{% if ollama_inventory_error %} open{% endif %}>
+<summary><h2>Advanced: Darnabot’s AI</h2></summary>
+<p>Most people can leave these settings as they are.</p>
+<section class="stack">
+  <h3>General questions</h3>
   <p>OpenAI Codex sends the text of a general question to OpenAI when you choose <strong>Send to OpenAI Codex</strong>. Keep personal details out of questions sent to OpenAI. Chartit, record search, and note drafts run on this server.</p>
-  {% if not codex_model %}<p class="notice">To enable OpenAI Codex, set <code>DARNAHI_CODEX_MODEL</code> and <code>OPENAI_API_KEY</code> in the app server environment.</p>{% endif %}
+  {% if not codex_model and current_user.username == 'ADMIN' %}<p class="notice">To enable OpenAI Codex, set <code>DARNAHI_CODEX_MODEL</code> and <code>OPENAI_API_KEY</code> in the app server environment.</p>{% endif %}
   <form class="stack" method="post" action="{{ url_for('save_assistant_provider') }}">
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
     <label>General question provider
@@ -49,8 +57,8 @@
   </form>
   {% endif %}
 </section>
-<section class="panel stack">
-  <h2>Local Ollama</h2>
+<section class="stack">
+  <h3>AI model on this server</h3>
   <p>Darnabot and SOAP drafting use MedGemma 2. Medical record search uses EmbeddingGemma 2.</p>
   <p>Specialty agent model <strong>{{ ollama_current }}</strong></p>
   <p>Choose an installed model with tool support for specialty agents.</p>
@@ -75,11 +83,7 @@
     <button type="submit">Test Ollama connection</button>
   </form>
 </section>
-<section class="panel stack">
-  <h2>Connect another device</h2>
-  <p>Scan this QR code from a device that can reach your home server.</p>
-  <img class="qr" alt="QR code for this server" width="180" height="180" src="{{ url_for('connection_qr') }}">
-</section>
+</details>
 {% if current_user.username == 'ADMIN' and can_stop_server %}
 <section class="panel stack">
   <h2>Server</h2>

@@ -6,11 +6,6 @@
   <div class="welcome-art" aria-hidden="true">{{ brand.mark('welcome-mark', 512) }}</div>
   <div class="hero-content">
     <h1>Your health records</h1>
-    <div class="actions home-darnabot">
-      {% include 'darnabot_avatar.html' %}
-      <p>{{ motivation }}</p>
-      <a class="button" href="{{ url_for('ask') }}">Ask</a>
-    </div>
     <p>Find your documents, keep a symptom log, or share records for your next appointment.</p>
     <a class="button primary" href="{{ url_for('dicom_files') }}">Open records <span aria-hidden="true">→</span></a>
   </div>
@@ -58,4 +53,8 @@
     {% endfor %}
   </div>
 </section>
+<div class="home-darnabot">
+  {% include 'darnabot_avatar.html' %}
+  <p>{{ motivation }}</p>
+</div>
 {% endblock %}

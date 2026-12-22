@@ -93,6 +93,9 @@ button:is(:disabled, [aria-disabled="true"]) { color: var(--muted); background: 
 .panel + .panel { margin-block-start: .8rem; }
 .narrow { max-width: 26rem; margin: clamp(.7rem, 7vh, 4rem) auto 0; }
 label { display: grid; gap: .3rem; font-weight: 620; }
+.hint { color: var(--muted); font-size: .95rem; font-weight: 400; line-height: 1.4; }
+.choice-text { display: grid; min-width: 0; overflow-wrap: anywhere; }
+.choice-text small { font-size: .9rem; }
 input:not([type='checkbox']), textarea, select { display: block; width: 100%; min-width: 0; min-height: 44px; border: 1px solid var(--control-line); border-radius: var(--radius); padding: .5rem .75rem; color: var(--ink); background: var(--well); box-shadow: var(--inset); font: inherit; font-weight: 400; }
 input[type='search'] { border-radius: 999px; }
 input::placeholder, textarea::placeholder { color: var(--muted); opacity: 1; }
@@ -139,8 +142,8 @@ progress { width: 100%; accent-color: var(--accent); }
   line-height: 1.02;
 }
 .welcome-home .hero p { max-width: 36ch; margin-block: .9rem 1.35rem; }
-.home-darnabot { margin-block-start: .8rem; }
-.welcome-home .home-darnabot p { flex: 0 1 34ch; margin: 0; }
+.home-darnabot { display: flex; align-items: center; gap: .8rem; }
+.home-darnabot p { flex: 0 1 34ch; margin: 0; }
 .hero-content { position: relative; z-index: 1; }
 .welcome-art {
   position: absolute;
@@ -217,7 +220,10 @@ progress { width: 100%; accent-color: var(--accent); }
 .sign-in-card .welcome-art { width: 8rem; inset: -2.75rem -2rem auto auto; opacity: .3; }
 .sign-in-card .stack { gap: 1rem; }
 .sign-in-card .primary { min-height: 48px; margin-block-start: .35rem; }
-.settings-page > h1 { margin-block-end: 1.2rem; }
+.settings-page h1 { margin-block-end: 1.2rem; }
+.advanced > summary h2 { display: inline; }
+.advanced h3 { margin: 0; font-size: 1rem; }
+.advanced .stack + .stack { margin-block-start: 1rem; padding-block-start: 1rem; border-block-start: 1px solid var(--line); }
 .chart-fields > fieldset { margin: 0; }
 @media (forced-colors: active) {
   :focus-visible { outline-color: Highlight; }

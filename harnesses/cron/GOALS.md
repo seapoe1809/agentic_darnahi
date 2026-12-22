@@ -16,6 +16,11 @@ Darnahi is a phone-first app for keeping health records on your own server. It s
 and the synthetic files in `harnesses/samples`, and deletes them afterwards. Reports are written to
 `harnesses/reports/<date>/` and pruned after 14 days.
 
+Two Claude agents follow the check. The **fixer** runs only when something failed or warned and writes
+`fixes.md`. The **humanizer** runs every day: it makes one to three phone UI usability improvements
+(tap targets, readable text, plain words, clear feedback, accessibility) and writes `ui.md`. Both re-run
+the check, never commit, and are skipped while earlier changes are uncommitted.
+
 ## Constraints
 
 - Keep prompts to local Ollama models at most half a page: instructions plus identity under 200 words,

@@ -96,7 +96,18 @@ def xml_text(data):
         raw = data.decode('utf-8', errors='replace')
         return ' '.join(re.sub(r'<[^>]*>', ' ', raw).split())
     lines = []
+    in_rows = set()
     for element in root.iter():
+        if id(element) in in_rows:
+            continue
+        if element.tag.rsplit('}', 1)[-1] == 'tr':
+            # Keep a table row on one line so a result stays next to its own date.
+            in_rows.update(id(child) for child in element.iter())
+            cells = (' '.join(''.join(cell.itertext()).split()) for cell in element)
+            row = ' | '.join(cell for cell in cells if cell)
+            if row:
+                lines.append(row)
+            continue
         attributes = element.attrib
         parts = [attributes[key] for key in ('displayName', 'originalText') if attributes.get(key)]
         if 'value' in attributes and 'unit' in attributes:
@@ -213,9 +224,19 @@ def focused_excerpt(text, question, size):
     if len(text) <= size:
         return text
     words = search_terms(question)
-    starts = [match.start() for match in re.finditer(r'[^\W_]{3,}', text) if match.group().casefold() in words]
-    start = max(0, min(starts[0] - size // 4, len(text) - size)) if starts else 0
-    start = text.rfind(' ', 0, start) + 1 if start else 0
+    found = [match.span() for match in re.finditer(r'[^\W_]{3,}', text) if match.group().casefold() in words]
+    start = 0
+    if found:
+        # Centre on the densest cluster of matching words (the 'Hemoglobin A1c' row, not an earlier 'Hemoglobin'),
+        # so the last match in it keeps its value and date.
+        counts = [sum(begin <= other < begin + size // 2 for other, _ in found) for begin, _ in found]
+        anchor = found[counts.index(max(counts))][0]
+        cluster = [span for span in found if anchor <= span[0] < anchor + size // 2]
+        lead = max(size // 4, (size - (cluster[-1][1] - anchor)) // 2)
+        start = max(0, min(anchor - lead, len(text) - size))
+    if start and text[start - 1] != ' ':
+        # Skip forward to a word start; moving back would push the window off the end of the text.
+        start = text.find(' ', start) + 1
     excerpt = text[start:start + size].rsplit(' ', 1)[0] if start + size < len(text) else text[start:]
     return ('… ' if start else '') + excerpt + (' …' if start + size < len(text) else '')
 

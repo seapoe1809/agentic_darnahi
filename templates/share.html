@@ -20,12 +20,12 @@
   </div>
 </form>
 {% elif records or notes %}
-<p>Choose the files or notes you want to include.</p>
+<p>Choose the files or notes you want to include. Next, you set a password that the person you share with needs to open them.</p>
 <form class="stack" method="post">
   <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
   <fieldset class="panel stack">
     <legend>Choose records</legend>
-    {% for record in records %}<label class="choice"><input type="checkbox" name="files" value="{{ record.name }}" {% if record in selected_records %}checked{% endif %}> {{ record.name }}</label>{% endfor %}
+    {% for record in records %}<label class="choice"><input type="checkbox" name="files" value="{{ record.name }}" {% if record in selected_records %}checked{% endif %}> {% set folder, _, base = record.name.rpartition('/') %}<span class="choice-text">{{ base }}{% if folder %}<small>in {{ folder | replace('_', ' ') }}</small>{% endif %}</span></label>{% endfor %}
     {% for note in notes %}<label class="choice"><input type="checkbox" name="notes" value="{{ note.id }}" {% if note in selected_notes %}checked{% endif %}> {{ note.title }} <small>Personal note</small></label>{% endfor %}
   </fieldset>
   <button class="primary" name="action" value="review">Review selection</button>

@@ -41,7 +41,8 @@ EICAR = rb'X5O!P%@AP[4\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*'
 EXPECTED = {
     'lab_results_2026-11-03.pdf': (['Hemoglobin A1c', '7.8', 'LDL cholesterol'], [r'Hemoglobin A1c\s+7\.8']),
     'discharge_summary_scanned.pdf': (['pneumonia', 'Metformin'], ['Penicillin']),
-    'continuity_of_care_document.xml': (['Metformin', 'Penicillin', 'Type 2 diabetes'], []),
+    'continuity_of_care_document.xml': (['Metformin', 'Penicillin', 'Type 2 diabetes'],
+                                        [r'Hemoglobin A1c\W+7\.1 %\W+2026-05-20']),
     'blood_pressure_fhir.json': (['Systolic blood pressure', '148'], [r'Systolic blood pressure 148 mmHg']),
     'handwritten_prescription.jpg': (['Amoxicillin'], ['500 mg', 'sinusitis']),
     'handwritten_symptom_log.jpg': (['138/88'], ['rash', 'headache']),
@@ -380,6 +381,8 @@ def check_all(instance, report, args):
         answer, sources = ask('What was my hemoglobin A1c in my lab results?')
         assert '7.8' in answer, f'Answer lacks 7.8: {answer[:400]!r}'
         assert 'lab_results_2026-11-03.pdf' in sources, f'Answer does not cite the lab report: {sources}'
+        if '7.1' in answer and '2026-05-20' not in answer and not re.search(r'May\W+(20\W+)?2026', answer):
+            raise Warning(f'The older A1c 7.1 % (2026-05-20) is not given its own date: {answer[:400]!r}')
         return answer[:200]
     report.run('ask: lab value answered from records with citation', ask_a1c)
 

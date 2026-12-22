@@ -1073,10 +1073,10 @@ def answer_from_records(question):
         for row in RecordAnalysis.query.filter(RecordAnalysis.user_id == current_user.id,
                                                RecordAnalysis.filename.in_({match['filename'] for match in matches})):
             dates[row.filename] = next((tag[6:] for tag in row.tags if isinstance(tag, str) and tag.startswith('Date: ')
-                                        and tag[6:] != 'Unknown'), 'date unknown')
+                                        and tag[6:] != 'Unknown'), 'unknown')
         # Keep the local model's prompt near half a page: about 2,400 characters of excerpts in total.
         size = 2400 // len(matches)
-        passages = [f'[{index}] ({dates.get(passage["filename"], "date unknown")}) '
+        passages = [f'[{index}] (document date: {dates.get(passage["filename"], "unknown")}) '
                     f'{focused_excerpt(passage["excerpt"], question, size)}'
                     for index, passage in enumerate(matches, start=1)]
         citations = [(passage['filename'], passage['page'], passage['version']) for passage in matches]
@@ -1284,7 +1284,8 @@ def dicom_files():
 @login_required
 def index_existing_records():
     count = queue_missing_vectors(current_user.id, account_directory('summary_dir'))
-    flash(f'Queued {count} files for analysis.' if count else 'All supported files are already indexed or queued.')
+    flash(f'Files waiting to be read: {count}. This can take a few minutes.' if count
+          else 'Nothing new to read. Your files are ready or already waiting.')
     return redirect(url_for('dicom_files'), code=303)
 
 

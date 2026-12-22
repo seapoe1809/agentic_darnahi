@@ -78,7 +78,7 @@ The Compose stack downloads the same models into a persistent Ollama volume. Dow
 
 ## Use the app
 
-- **Records** stores uploads and analyzes them locally. **Analyze existing files** adds a summary, document date, type, and tags. Uploaded documents are scanned with ClamAV. Poppler extracts PDF text, and Tesseract reads text in images and scanned pages.
+- **Records** stores uploads and analyzes them locally. **Read new files** adds a summary, document date, type, and tags. Uploaded documents are scanned with ClamAV. Poppler extracts PDF text, and Tesseract reads text in images and scanned pages.
 - **Share records** creates a ZIP encrypted with your chosen password. When you select PDFs, the archive includes a merged PDF with an index that links to each document. The public Gradio link expires after one completed download or 15 minutes. Send the password separately. If the relay is unavailable, download the encrypted ZIP on your device. [Gradio share links](https://www.gradio.app/guides/understanding-gradio-share-links)
 - **Ask** accepts PDFs and pictures and keeps compact conversation memory in the local account session. Use **Clear conversation** to remove that session’s attachments and memory.
 - **Log a symptom** drafts an editable SOAP note with a tentative assessment and plan for informational use.

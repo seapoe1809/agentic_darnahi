@@ -3,13 +3,14 @@
 {% block main %}
 <a class="text-link" href="{{ url_for('dicom_files') }}">← Records</a>
 <h1>Add a file</h1>
-<p>Choose files or a folder. Each file can be up to 25 MB, with a 128 MB limit per upload. The server scans every file before saving it.</p>
+<p>Each file can be up to 25 MB, and up to 128 MB in total each time. Darnahi checks every file for viruses before saving it.</p>
 <form class="panel stack" method="post" enctype="multipart/form-data" data-upload>
   <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-  <label>Files <input type="file" name="File" multiple></label>
-  <label>Folder <input type="file" name="Directory" webkitdirectory multiple></label>
-  <label>Save to
-    <select name="Type"><option value="HL_File">Medical files · index and tag supported files</option><option value="Other">Normal files · storage only</option></select>
+  <label>Pick files <span class="hint">One or more reports, scans or photos.</span> <input type="file" name="File" multiple></label>
+  <label>Or pick a whole folder <span class="hint">Adds every file inside it.</span> <input type="file" name="Directory" webkitdirectory multiple></label>
+  <label>Save as
+    <span class="hint">Health records are read so you can search and ask about them.</span>
+    <select name="Type"><option value="HL_File">Health record</option><option value="Other">Other file · just stored</option></select>
   </label>
   <button class="primary" type="submit">Upload file</button>
   <button type="button" data-upload-cancel hidden>Cancel upload</button>

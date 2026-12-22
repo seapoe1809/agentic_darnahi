@@ -6,7 +6,7 @@
     {% include 'darnabot_avatar.html' %}
     <h1>Ask Darnabot</h1>
   </div>
-  <span class="provider">{{ 'OpenAI Codex available' if codex_model else 'Local Ollama' }}</span>
+  <span class="provider">{{ 'OpenAI Codex available' if codex_model else 'Private · stays on your server' }}</span>
 </div>
 <p>Ask about a result in your uploaded records, look up a Chartit entry, or ask a general question.</p>
 <a class="text-link" href="{{ url_for('specialty_catalog') }}">Specialty agents</a>
@@ -53,7 +53,7 @@
 {% else %}<p class="panel">No saved questions in this session.</p>{% endif %}
 <form class="panel stack composer" method="post" enctype="multipart/form-data">
   <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-  <label>Question <textarea name="message" rows="2" required maxlength="2000">{{ draft }}</textarea></label>
+  <label>Question <textarea name="message" rows="3" required maxlength="2000" placeholder="For example: What was my last A1c?">{{ draft }}</textarea></label>
   <label>Attach a PDF or picture <input type="file" name="attachment" accept=".pdf,.jpg,.jpeg,.png,.webp"></label>
   <p>Attachments are processed on this server. Clear the conversation to remove its attachments and memory.</p>
   <p class="notice ask-status" role="status" data-ask-status></p>
