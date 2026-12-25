@@ -456,7 +456,8 @@ def check_all(instance, report, args):
     def conflict_rules():
         sys.path.insert(0, str(ROOT))
         from darna import cited_numbers
-        from local_assistant import plain_text
+        from local_assistant import end_cleanly, plain_text
+        from record_intelligence import readable_dates, share_space
         from medication_safety import find_conflicts
         clear = ('No known drug allergies. Medications: amoxicillin 500 mg', 'NKDA. Rx amoxicillin',
                  'Allergies: penicillin. Avoid amoxicillin.', 'Allergies: penicillin Medications: metformin 500 mg',
@@ -468,12 +469,23 @@ def check_all(instance, report, args):
             assert find_conflicts([('a', text)]), f'Missed a conflict in {text!r}'
         assert cited_numbers('A [1, 2] and B [4]') == {1, 2, 4}, 'Grouped citations are not recognised.'
         assert plain_text('* **7.8 %** on 2026-11-03') == '• 7.8 % on 2026-11-03', 'Markdown is not cleaned.'
+        assert end_cleanly('It was 148 in October [1]. It fell to 136 (2026-1') == 'It was 148 in October [1]. …', \
+            'A cut-off reply does not end on a whole sentence.'
+        assert end_cleanly('Readings fell steadily from 148 to 13') == 'Readings fell steadily from 148 to …', \
+            'A cut-off sentence ends in the middle of a value.'
+        assert readable_dates('effectiveDateTime: 2026-10-01T08:00:00-05:00 BP') == 'date: 2026-10-01 08:00 BP', \
+            'Exported timestamps are not shortened.'
+        assert share_space([100, 900, 900], 1500) == [100, 700, 700] and share_space([50, 60], 2400) == [50, 60], \
+            'Unused passage space is not shared.'
     report.run('insight: allergy rules, citations and plain text', conflict_rules)
 
     def ask_trend():
         answer, _ = ask('How did my blood pressure change in my records?')
         if not re.search(r'148|131|126', answer):
             raise Warning(f'Blood pressure trend answer lacks readings: {answer[:500]!r}')
+        assert not re.search(r'\dT\d\d:', answer), f'The answer shows a raw timestamp: {answer[:500]!r}'
+        if not re.search(r'\b86\b', answer) or not re.search(r'\b82\b', answer):
+            raise Warning(f'The answer lost a diastolic reading: {answer[:900]!r}')
     report.run('insight: blood pressure trend across FHIR and handwritten log', ask_trend, soft=True)
 
     def ask_attachment():

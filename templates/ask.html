@@ -5,9 +5,9 @@
   {% if source.filename is none %}
   <li><a class="button" href="{{ url_for('chart') }}">{{ number }}Open Chartit</a></li>
   {% elif source.page %}
-  <li><a class="button" href="{{ url_for('display_file', filename=source.filename, preview=1, version=versions.get((source.turn_id, source.position)), _anchor='page=' ~ source.page) }}">[{{ source.position + 1 }}] {{ source.filename }}, page {{ source.page }}</a></li>
+  <li><a class="button" href="{{ url_for('display_file', filename=source.filename, preview=1, version=versions.get((source.turn_id, source.position)), _anchor='page=' ~ source.page) }}">[{{ source.position + 1 }}] {{ source.filename | e | replace('_', '_<wbr>' | safe) }}, page {{ source.page }}</a></li>
   {% else %}
-  <li><a class="button" href="{{ url_for('display_file', filename=source.filename, version=versions.get((source.turn_id, source.position))) }}">[{{ source.position + 1 }}] {{ source.filename }}</a></li>
+  <li><a class="button" href="{{ url_for('display_file', filename=source.filename, version=versions.get((source.turn_id, source.position))) }}">[{{ source.position + 1 }}] {{ source.filename | e | replace('_', '_<wbr>' | safe) }}</a></li>
   {% endif %}
 {% endmacro %}
 {% block main %}

@@ -241,6 +241,22 @@ def focused_excerpt(text, question, size):
     return ('… ' if start else '') + excerpt + (' …' if start + size < len(text) else '')
 
 
+def readable_dates(text):
+    """Shorten exported timestamps, such as effectiveDateTime: 2026-10-01T08:00:00-05:00, to 2026-10-01 08:00."""
+    text = re.sub(r'\b(\d{4}-\d\d-\d\d)T(\d\d:\d\d)(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:?\d\d)?(?![\d:])', r'\1 \2', text)
+    return re.sub(r'\b(?:effective|issued|recorded|authored|onset|performed|occurrence)(?:DateTime|Date|On)?: (?=\d{4}-)',
+                  'date: ', text)
+
+
+def share_space(lengths, total):
+    """Split total characters between passages, giving what short ones leave over to the longer ones."""
+    sizes = [0] * len(lengths)
+    for left, index in zip(range(len(lengths), 0, -1), sorted(range(len(lengths)), key=lengths.__getitem__)):
+        sizes[index] = min(lengths[index], total // left)
+        total -= sizes[index]
+    return sizes
+
+
 def search_terms(question):
     return set(terms(question)) - {
         'uploaded', 'files', 'reports', 'documents', 'say', 'says', 'shows', 'summarize', 'explain',

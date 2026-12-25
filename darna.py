@@ -70,7 +70,7 @@ from local_assistant import answer_with_codex, codex_model, compact_conversation
 from medication_safety import allergy_conflict_question, find_conflicts
 from record_intelligence import (
     AnalysisUnavailable, SUPPORTED_TYPES, extract_record, focused_excerpt, record_question, recorded_fact_question,
-    relevant_excerpts, search_terms,
+    readable_dates, relevant_excerpts, search_terms, share_space,
 )
 from records import (
     MAX_FILE_BYTES, RECORD_TYPES, ScannerUnavailable, document_tags, find_record, list_records,
@@ -1122,10 +1122,11 @@ def answer_from_records(question):
             dates[row.filename] = next((tag[6:] for tag in row.tags if isinstance(tag, str) and tag.startswith('Date: ')
                                         and tag[6:] != 'Unknown'), 'unknown')
         # Keep the local model's prompt near half a page: about 2,400 characters of excerpts in total.
-        size = 2400 // len(matches)
+        excerpts = [readable_dates(passage['excerpt']) for passage in matches]
+        sizes = share_space([len(excerpt) for excerpt in excerpts], 2400)
         passages = [f'[{index}] (document date: {dates.get(passage["filename"], "unknown")}) '
-                    f'{focused_excerpt(passage["excerpt"], question, size)}'
-                    for index, passage in enumerate(matches, start=1)]
+                    f'{focused_excerpt(excerpt, question, size)}'
+                    for index, (passage, excerpt, size) in enumerate(zip(matches, excerpts, sizes), start=1)]
         citations = [(passage['filename'], passage['page'], passage['version']) for passage in matches]
         if not re.match(r'^\s*(?:please\s+)?(?:search|find|list|show)\b', question, re.IGNORECASE):
             try:

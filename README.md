@@ -46,11 +46,15 @@ Darnabot can be wrong. It is for information only and does not replace medical a
 
 ## How answers use your records (RAG)
 
+| An answer with the files behind it |
+| --- |
+| ![An A1c answer with the files it used and the other files checked](screenshots/rag-sources-mobile.png) |
+
 Darnabot uses retrieval-augmented generation (RAG): it finds the relevant parts of your files first, then answers from those parts only.
 
 1. **Read.** Text is extracted from each file and split into overlapping passages of about 140 words. Table rows in C-CDA files stay together, so a result keeps its date.
 2. **Index.** EmbeddingGemma 2 turns each passage into a vector, stored in the local database.
-3. **Find.** Your question is matched by keyword and by meaning. The two rankings are combined, and up to five passages are kept.
+3. **Find.** Your question is matched by keyword and by meaning. The two rankings are combined, and up to five passages are kept. Short passages leave their unused space to longer ones.
 4. **Answer.** MedGemma 2 gets only those passages, each with its document date, and must cite them. If it gives no valid citation, or the model is unavailable, you see the matching excerpts instead.
 5. **Check.** Each source links to the file. If that file changed after it was cited, Darnahi tells you.
 
@@ -113,10 +117,10 @@ Chart weight, blood pressure, and glucose against normal ranges, with plain-lang
 | Food log | Symptoms |
 | --- | --- |
 | ![Meals by time of day with high-FODMAP rings](screenshots/ibs-food-mobile.png) | ![Stool type chart](screenshots/ibs-symptoms-mobile.png) |
-| **Bristol stool scale** | **FODMAP checker and exercises** |
-| ![Logging a bowel movement with Bristol icons](screenshots/ibs-add-mobile.png) | ![IBS tips and calming exercises](screenshots/ibs-checker-mobile.png) |
+| **Bristol stool scale** | **FODMAP food checker** |
+| ![Logging a bowel movement with Bristol icons](screenshots/ibs-add-mobile.png) | ![Darnabot checks garlic bread and hummus against the FODMAP list](screenshots/ibs-checker-mobile.png) |
 
-Log meals and symptoms, see which foods come before symptoms, and check foods against a FODMAP list.
+Log meals and symptoms, see which foods come before symptoms, check foods against a FODMAP list, and try one-minute calming exercises.
 
 ### Anxiety
 
@@ -234,7 +238,7 @@ On macOS, use `./mac/install.sh --verify`. The harnesses cover chat, document ta
 
 `harnesses/cron/run_daily.sh` runs the same check from cron (`0 6 * * *`). It starts the app first if it is off, and keeps reports in `harnesses/reports/` for 14 days.
 
-`harnesses/screenshots.py OUTPUT_DIR` retakes the records, Darnabot, sharing, and settings screenshots from the same synthetic files.
+`harnesses/screenshots.py OUTPUT_DIR` retakes every screenshot in the README from the same synthetic files and made-up tracker entries.
 
 ## License
 
