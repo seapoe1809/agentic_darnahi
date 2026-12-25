@@ -33,7 +33,7 @@ the check, never commit, and are skipped while earlier changes are uncommitted.
 
 ## Backlog (proposed, not yet approved)
 
-- An **Insights** page: latest labs with flags, BP and glucose trends from all sources, an
-  allergy-vs-medication check, and a medication list built from every record.
+- An **Insights** page: latest labs with flags, BP and glucose trends from all sources, the
+  allergy-vs-medication check (Ask already runs it, see `medication_safety.py`), and a medication list built from every record.
 - Phone sharing: AES ZIPs do not open in iOS Files. Offer a recipient page that decrypts in the browser.
 - Capture from the phone camera on the upload page, with an automatic crop and contrast fix.

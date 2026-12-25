@@ -1,48 +1,175 @@
 # Darnahi Agentic
 
-<img src="https://github.com/seapoe1809/Health_server/blob/main/static/favicon.png" width =150, height=150>
+<img src="https://github.com/seapoe1809/Health_server/blob/main/static/favicon.png" width="150" height="150" alt="Darnahi logo">
 
-Darnahi Agentic is a self-hosted, phone-first health record workspace. Keep records and symptom notes, review your Chartit history, and ask Darnabot questions about your files and attachments through a local Ollama model. Built-in trackers for measurements, IBS, anxiety, and strep throat chart your entries with normal-range bands and plain-language insights, and Apple Health and Fitbit exports import into the same charts. Every account keeps its own data.
+Darnahi Agentic is a self-hosted, phone-first health record workspace. Keep your records and symptom notes on your own computer, ask Darnabot questions about them through a local Ollama model, track your health with built-in modules, and share encrypted copies when you need to. Every account keeps its own data.
 
-## Screenshots
+**Contents:** [Records](#records) · [Ask Darnabot](#ask-darnabot) · [How answers use your records (RAG)](#how-answers-use-your-records-rag) · [Notes](#notes-and-symptom-log) · [Chartit](#chartit) · [Specialty agents](#specialty-agents) · [Health modules](#health-modules) · [Share](#share-records) · [Settings](#accounts-and-settings) · [Install](#install-and-run) · [Models](#ollama-models) · [Data and backups](#data-and-backups) · [Checks](#checks)
 
-The screenshots use synthetic records only.
+All screenshots use synthetic records.
 
-| Home | Ask Darnabot | Records |
+| Home | On a phone | Dark mode |
 | --- | --- | --- |
-| ![Home](screenshots/home.png) | ![Ask Darnabot answering from records with citations](screenshots/ask.png) | ![Records](screenshots/records.png) |
-| **Optional modules** | **Share** | **Chartit** |
-| ![Optional modules](screenshots/modules.png) | ![Share](screenshots/share.png) | ![Chartit](screenshots/chart.png) |
-| **Upload** | **Specialty agents** | **Settings** |
-| ![Upload](screenshots/upload.png) | ![Specialty agents](screenshots/specialties.png) | ![Settings](screenshots/settings.png) |
-| **Sign in** | | |
-| ![Sign in](screenshots/login.png) | | |
+| ![Home on a computer](screenshots/home.png) | ![Home on a phone](screenshots/home-mobile.png) | ![Home in dark mode](screenshots/dark-mobile.png) |
 
-### On a phone
+## Records
 
-| Home | Ask | Chartit |
+| Your records | What Darnahi found in a file | Search inside handwriting |
 | --- | --- | --- |
-| ![Home on a phone](screenshots/home-mobile.png) | ![Ask on a phone](screenshots/ask-mobile.png) | ![Chartit on a phone](screenshots/chart-mobile.png) |
+| ![Records with summaries, dates and topics](screenshots/records-mobile.png) | ![A lab report with its summary and topics](screenshots/record-view-mobile.png) | ![Searching amoxicillin finds a handwritten prescription](screenshots/record-search-mobile.png) |
+| **Add files** | **Handwritten prescription** | **On a computer** |
+| ![Adding files or a whole folder](screenshots/upload-mobile.png) | ![Summary above a photo of a handwritten prescription](screenshots/handwriting-mobile.png) | ![Records on a computer](screenshots/records.png) |
 
-### Health modules
+- **Add almost any record:** PDFs (text or scanned), phone photos, handwritten notes, C-CDA XML, FHIR JSON, CSV logs, text reports, and DICOM images. Add one file, several, or a whole folder.
+- **Virus check:** ClamAV checks every upload before it is saved.
+- **Read on your server:** Poppler extracts PDF text, Tesseract reads scans, and MedGemma 2 helps with handwriting. Each file gets a short summary, a document date, a type, and topics. Summaries are written by AI, so check the original.
+- **Search inside files:** search finds words in PDFs, scans, handwriting, and your notes.
+- **Read new files:** picks up files that have not been read yet, such as ones you copied into the folder yourself.
+- **Limits:** 25 MB per file and 128 MB per upload.
+
+## Ask Darnabot
+
+| An answer with its sources | Allergy and medicine check | A question about a photo |
+| --- | --- | --- |
+| ![A1c results with their dates and sources](screenshots/ask-lab-mobile.png) | ![Darnabot flags amoxicillin against a penicillin allergy](screenshots/ask-safety-mobile.png) | ![Darnabot reads an attached prescription photo](screenshots/ask-photo-mobile.png) |
+| **Shortcuts** | **On a computer** | |
+| ![Ask page with Chartit shortcuts](screenshots/ask-mobile.png) | ![Ask on a computer](screenshots/ask.png) | |
+
+- **Ask about your records:** for example, "What was my last A1c?" The answer links to the files it used. Other files it checked are listed separately.
+- **Allergy and medicine check:** ask whether your allergies conflict with your medicines. A fixed rule, not the AI model, compares Chartit and every file Darnahi has read. It covers common drug families only, so check any result with a clinician or pharmacist.
+- **Attach a PDF or picture** to ask about it without adding it to your records.
+- **Shortcuts** show your medications, medical history, allergies, chart summary, and immunizations.
+- **Follow-up questions** work because Darnabot keeps a compact memory of the conversation. **Clear conversation** removes its questions, attachments, and memory.
+- **Private by default:** questions are answered on your server. OpenAI Codex is off unless the server owner configures it and you turn it on, and it is only for general questions.
+
+Darnabot can be wrong. It is for information only and does not replace medical advice.
+
+## How answers use your records (RAG)
+
+Darnabot uses retrieval-augmented generation (RAG): it finds the relevant parts of your files first, then answers from those parts only.
+
+1. **Read.** Text is extracted from each file and split into overlapping passages of about 140 words. Table rows in C-CDA files stay together, so a result keeps its date.
+2. **Index.** EmbeddingGemma 2 turns each passage into a vector, stored in the local database.
+3. **Find.** Your question is matched by keyword and by meaning. The two rankings are combined, and up to five passages are kept.
+4. **Answer.** MedGemma 2 gets only those passages, each with its document date, and must cite them. If it gives no valid citation, or the model is unavailable, you see the matching excerpts instead.
+5. **Check.** Each source links to the file. If that file changed after it was cited, Darnahi tells you.
+
+Lookups run in a separate local process that can only read the signed-in account's records.
+
+## Notes and symptom log
+
+| Write a note | Darnabot's draft |
+| --- | --- |
+| ![Writing a symptom note](screenshots/note-mobile.png) | ![Reviewing a SOAP draft before saving](screenshots/note-draft-mobile.png) |
+
+- Log symptoms, measurements, or questions for your next visit, with a date, time, and category.
+- **Draft with Darnabot** turns your words into a visit-style (SOAP) note with a tentative assessment and plan. It can include your history and medications from Chartit.
+- Nothing is saved until you review it.
+
+## Chartit
+
+| On a phone | On a computer |
+| --- | --- |
+| ![Chartit on a phone](screenshots/chart-mobile.png) | ![Chartit on a computer](screenshots/chart.png) |
+
+- Keep your date of birth, medications, and medical, surgical, and other history in one place, with PDFs or pictures attached.
+- Darnabot, note drafts, and the Wellness tracker use what you enter here.
+- If the chart changed on another device while you were editing, Darnahi asks you to review it instead of overwriting it.
+
+## Specialty agents
+
+| A visit summary | The agents |
+| --- | --- |
+| ![IBS agent's draft for a visit](screenshots/specialty-mobile.png) | ![Specialty agents list](screenshots/specialties.png) |
+
+- Agents for **IBS**, **mental health**, and **immunization** gather your entries and draft a summary for your visit.
+- Each agent is off until you enable it, and reads only one kind of entry. The IBS agent, for example, sees only notes in the IBS category.
+- Agent packages are signed, and Darnahi checks the signature.
+
+## Health modules
+
+Open **Optional modules** and add the ones you want to Home. They are built in, need no extra containers, and keep each account's entries separate.
+
+![Optional modules](screenshots/modules.png)
+
+### Wellness tracker
+
+| Score and recommendations |
+| --- |
+| ![Wellness score and recommended topics](screenshots/wellness-mobile.png) |
+
+Log vaccinations and screenings, and link a report. Recommendations follow Ontario guidelines and use the age and sex in Chartit.
+
+### Measurement tracker
 
 | Blood pressure | Glucose | Exercise planner |
 | --- | --- | --- |
 | ![Blood pressure chart with normal bands](screenshots/bp-mobile.png) | ![Glucose chart with the diabetes target band](screenshots/glucose-mobile.png) | ![Darnabot weekly exercise planner](screenshots/weight-coach-mobile.png) |
-| **IBS food log** | **IBS symptoms** | **Bristol stool scale** |
-| ![Meals by time of day with high-FODMAP rings](screenshots/ibs-food-mobile.png) | ![Stool type chart](screenshots/ibs-symptoms-mobile.png) | ![Logging a bowel movement with Bristol icons](screenshots/ibs-add-mobile.png) |
-| **FODMAP checker and exercises** | **Anxiety (SUDS)** | **GAD-7 with Darnabot** |
-| ![IBS tips and calming exercises](screenshots/ibs-checker-mobile.png) | ![SUDS distress chart](screenshots/anxiety-mobile.png) | ![GAD-7 score with Darnabot guidance](screenshots/gad7-mobile.png) |
-| **Anxiety tools** | **Strep throat check** | **Sore-throat diary** |
-| ![Box breathing and thought helper](screenshots/anxiety-tools-mobile.png) | ![McIsaac result with Darnabot](screenshots/strep-mobile.png) | ![Temperature chart with antibiotic days](screenshots/strep-diary-mobile.png) |
 
-### Apple Health and Fitbit
+Chart weight, blood pressure, and glucose against normal ranges, with plain-language insights. Plan a week of exercise with Darnabot, or check a food's glycemic index.
 
-| Apple Health overview | Apple Health sleep | Workout route |
+### IBS tracker
+
+| Food log | Symptoms |
+| --- | --- |
+| ![Meals by time of day with high-FODMAP rings](screenshots/ibs-food-mobile.png) | ![Stool type chart](screenshots/ibs-symptoms-mobile.png) |
+| **Bristol stool scale** | **FODMAP checker and exercises** |
+| ![Logging a bowel movement with Bristol icons](screenshots/ibs-add-mobile.png) | ![IBS tips and calming exercises](screenshots/ibs-checker-mobile.png) |
+
+Log meals and symptoms, see which foods come before symptoms, and check foods against a FODMAP list.
+
+### Anxiety
+
+| Distress (SUDS) | GAD-7 with Darnabot | Tools |
+| --- | --- | --- |
+| ![SUDS distress chart](screenshots/anxiety-mobile.png) | ![GAD-7 score with Darnabot guidance](screenshots/gad7-mobile.png) | ![Box breathing and thought helper](screenshots/anxiety-tools-mobile.png) |
+
+Track distress, check in with GAD-7, and use breathing, grounding, and CBT tools. Thoughts of self-harm bring up crisis help (988).
+
+### Strep throat
+
+| McIsaac check | Sore-throat diary |
+| --- | --- |
+| ![McIsaac result with Darnabot](screenshots/strep-mobile.png) | ![Temperature chart with antibiotic days](screenshots/strep-diary-mobile.png) |
+
+Check the chance of strep, learn the warning signs, and track temperature, tests, and antibiotic days.
+
+### Apple Health
+
+| Overview | Sleep | Workout route |
 | --- | --- | --- |
 | ![Key numbers with 30-day sparklines](screenshots/applehealth-mobile.png) | ![Nightly sleep stages against 7 hours](screenshots/applehealth-sleep-mobile.png) | ![Run with its GPS route shape, drawn without map tiles](screenshots/applehealth-workout-mobile.png) |
-| **Fitbit steps by hour** | **Fitbit heart rate through the day** | **Fitbit sleep pattern** |
+
+Import the iPhone Health `export.zip` to chart steps, heart, sleep, and workouts. Provider health records in the export can be added to Records.
+
+### Fitbit
+
+| Steps by hour | Heart rate through the day | Sleep pattern |
+| --- | --- | --- |
 | ![Hour-by-day steps heatmap](screenshots/fitbit-activity-mobile.png) | ![Heart rate in 5-minute averages with the resting rate marked](screenshots/fitbit-heart-mobile.png) | ![Sleep-regularity timeline colored by stage](screenshots/fitbit-sleep-mobile.png) |
+
+Import a Google Takeout zip for step heatmaps, sleep patterns, and heart rate. Both imports run in the background, and the uploaded zip is deleted afterwards.
+
+## Share records
+
+| Choose records | Review and set a password |
+| --- | --- |
+| ![Choosing records to share](screenshots/share.png) | ![Reviewing a share](screenshots/share-review-mobile.png) |
+
+- Creates a ZIP encrypted with AES and a password you choose. If you select PDFs, it adds a merged PDF with a linked index.
+- The public [Gradio link](https://www.gradio.app/guides/understanding-gradio-share-links) stops working after one completed download or 15 minutes. If the link service is unavailable, download the ZIP on your device instead.
+- Send the password separately. The recipient may need an app that opens AES-encrypted ZIP files.
+
+## Accounts and settings
+
+| On a phone | On a computer | Sign in |
+| --- | --- | --- |
+| ![Settings on a phone](screenshots/settings-mobile.png) | ![Settings on a computer](screenshots/settings.png) | ![Sign in](screenshots/login.png) |
+
+- **ADMIN** creates separate accounts for other people. Accounts cannot see each other's records.
+- Usernames ignore capital letters. Changing a password signs out your other devices.
+- Choose light, dark, or system appearance, and scan the QR code to connect a phone on the same network.
+- AI model choices are under **Advanced: Darnabot's AI**. Most people can leave them alone.
 
 ## Install and run
 
@@ -76,21 +203,15 @@ ollama list
 
 The Compose stack downloads the same models into a persistent Ollama volume. Downloads total several gigabytes. Inference speed depends on the host’s hardware. For a native installation with a separately managed Ollama service, run `python3 setupapp.py --skip-models`. The app defaults to `127.0.0.1:11434`. Use `DARNAHI_OLLAMA_HOST` and `DARNAHI_OLLAMA_PORT` only for an Ollama service you control.
 
-## Use the app
-
-- **Records** stores uploads and analyzes them locally. **Read new files** adds a summary, document date, type, and tags. Uploaded documents are scanned with ClamAV. Poppler extracts PDF text, and Tesseract reads text in images and scanned pages.
-- **Share records** creates a ZIP encrypted with your chosen password. When you select PDFs, the archive includes a merged PDF with an index that links to each document. The public Gradio link expires after one completed download or 15 minutes. Send the password separately. If the relay is unavailable, download the encrypted ZIP on your device. [Gradio share links](https://www.gradio.app/guides/understanding-gradio-share-links)
-- **Ask** accepts PDFs and pictures and keeps compact conversation memory in the local account session. Use **Clear conversation** to remove that session’s attachments and memory.
-- **Log a symptom** drafts an editable SOAP note with a tentative assessment and plan for informational use.
-- **Optional modules** are built in and work on every platform: the Wellness tracker, Measurement tracker (weight, blood pressure, glucose), IBS tracker (food and symptom logs, FODMAP checker), Anxiety module (SUDS, GAD-7, CBT tools), Strep throat (McIsaac check and sore-throat diary), Apple Health (import the iPhone Health export.zip to chart steps, heart, sleep, and workouts, and add provider health records to Records), and Fitbit (import a Google Takeout zip for step heatmaps, sleep-regularity timelines, and heart rate through the day). Both imports run in the background inside Darnahi, with no extra containers. Each account adds the ones it wants to Home and keeps its own entries.
-
-## Data and verification
+## Data and backups
 
 Native installs write private data to `data/`. Set `DARNAHI_DATA_DIR` to choose a different directory. Docker uses the named `darnahi-data` volume. Back up the records directory and the instance directory together. Setup generates the session key and creates the account database on the target machine.
 
 If native setup created a private ClamAV database, refresh its definitions with `freshclam --config-file data/clamav/freshclam.conf --datadir data/clamav`. If setup found an existing system database, continue using the operating system’s ClamAV updater.
 
-To run the bundled synthetic MedGemma 2 and end-to-end Ollama harnesses before launch, use:
+## Checks
+
+To run the bundled synthetic Ollama checks before launch:
 
 ```sh
 python3 setupapp.py --verify
@@ -98,6 +219,23 @@ python3 setupapp.py --verify
 
 On macOS, use `./mac/install.sh --verify`. The harnesses cover chat, document tagging, embeddings, record-backed answers, Chartit context, SOAP drafts, memory, PDFs, and vision. The full end-to-end harness also checks that ClamAV accepts a clean synthetic upload. Docker commands for running the harnesses separately are in the [Docker instructions](docker/README.md).
 
+### Full app check with synthetic records
 
+`harnesses/e2e_check.py` starts a throwaway copy of the app on port 3101 with temporary folders, never your `data/`. It uploads the synthetic records in `harnesses/samples` (lab PDF, scanned PDF, C-CDA XML, FHIR JSON, handwritten phone photos, CSV, text report and DICOM). It then checks analysis, handwriting, search, cited answers, the allergy check, notes, Chartit, specialty agents, every health module, encrypted sharing, and account isolation. It also checks each page at phone size, in dark mode, and with large text. It deletes everything it created.
+
+```sh
+.venv/bin/pip install -r requirements-dev.txt   # Playwright, for the phone layout checks
+.venv/bin/python harnesses/e2e_check.py --live-share
+
+# Or run both halves at once, which finishes sooner:
+.venv/bin/python harnesses/e2e_check.py --part records --port 3101 --report-dir /tmp/check-records &
+.venv/bin/python harnesses/e2e_check.py --part modules --port 3102 --report-dir /tmp/check-modules & wait
+```
+
+`harnesses/cron/run_daily.sh` runs the same check from cron (`0 6 * * *`). It starts the app first if it is off, and keeps reports in `harnesses/reports/` for 14 days.
+
+`harnesses/screenshots.py OUTPUT_DIR` retakes the records, Darnabot, sharing, and settings screenshots from the same synthetic files.
+
+## License
 
 Source is distributed under [GPL-3.0](LICENSE).

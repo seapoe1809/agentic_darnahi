@@ -46,7 +46,7 @@ def completion_score(done, total):
         return None
     percentage = round(100 * done / total)
     if done * 100 > total * 60:
-        return percentage, 'good', 'Good', '>90% rating'
+        return percentage, 'good', 'Good'
     if done * 100 < total * 30:
-        return percentage, 'low', 'Low', None
-    return percentage, 'moderate', 'Moderate', None
+        return percentage, 'low', 'Low'
+    return percentage, 'moderate', 'Moderate'

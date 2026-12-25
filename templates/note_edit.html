@@ -6,30 +6,32 @@
 <p>Record symptoms, measurements, or questions for your next visit.</p>
 <form class="stack panel" method="post" data-local-work>
   <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-  <label>Title <input name="title" required maxlength="120" value="{{ values.title }}"></label>
-  <label>Date <input name="date" type="date" required value="{{ values.date }}"></label>
-  <label>Time <input name="time" type="time" value="{{ values.time }}"></label>
+  <label>Title <input name="title" required maxlength="120" value="{{ values.title }}" placeholder="For example: Headache after lunch"></label>
+  <label><span id="note-body-label">Note</span>
+    <textarea name="body" aria-labelledby="note-body-label" required maxlength="10000" rows="6" placeholder="What did you feel, when did it start, and what helped?">{{ values.body }}</textarea>
+  </label>
+  <div class="field-pair">
+    <label>Date <input name="date" type="date" required value="{{ values.date }}"></label>
+    <label>Time <input name="time" type="time" value="{{ values.time }}"></label>
+  </div>
   <label>Category
     <select name="category">{% for key, name in categories.items() %}<option value="{{ key }}" {{ 'selected' if values.category == key else '' }}>{{ name }}</option>{% endfor %}</select>
   </label>
-  <label><span id="note-body-label">Note</span>
-    <textarea name="body" aria-labelledby="note-body-label" required maxlength="10000" rows="6">{{ values.body }}</textarea>
-  </label>
-  <label class="choice"><input name="include_chart" type="checkbox" value="1" {% if include_chart %}checked{% endif %}> Include past medical history and medications from Chartit</label>
+  <label class="choice"><input name="include_chart" type="checkbox" value="1" {% if include_chart %}checked{% endif %}> Add my history and medications from Chartit to Darnabot’s draft</label>
   {% if preview %}
   <section class="panel stack" aria-labelledby="local-draft-heading">
-    <h2 id="local-draft-heading">Review the local draft</h2>
+    <h2 id="local-draft-heading">Review Darnabot’s draft</h2>
     <p>Check the draft against what you entered. You can edit it before using it.</p>
     {% if chart_status %}<p class="notice" role="status">{{ chart_status }}</p>{% endif %}
-    <label>Local draft <textarea name="draft" maxlength="5000" rows="8">{{ preview }}</textarea></label>
+    <label>Draft <textarea name="draft" maxlength="5000" rows="8">{{ preview }}</textarea></label>
     <button name="action" value="use-draft">Use draft in note</button>
   </section>
   {% endif %}
   <div class="actions">
     <button class="primary" type="submit" name="action" value="save">Save note</button>
-    <button type="submit" name="action" value="draft" data-local-progress="Drafting on this server…">Draft with local model</button>
+    <button type="submit" name="action" value="draft" data-local-progress="Darnabot is drafting…">Draft with Darnabot</button>
   </div>
-  <p>MedGemma 2 drafts a SOAP note on this server. Review and edit the draft before saving.</p>
+  <p>Darnabot can turn your words into a visit-style (SOAP) note. It stays on this server, and nothing is saved until you review it.</p>
   <p class="notice" role="status" data-local-status hidden></p>
 </form>
 <section class="section" aria-labelledby="previous-notes-title">

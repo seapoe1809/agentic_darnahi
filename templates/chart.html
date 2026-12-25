@@ -5,7 +5,7 @@
 <div class="actions heading-row">
   <h1>Chartit</h1>
   {% if chart_data and not editing %}
-  <a class="button pencil" href="{{ url_for('chart', edit=1) }}" aria-label="Edit chart" title="Edit chart">✎</a>
+  <a class="button" href="{{ url_for('chart', edit=1) }}"><span aria-hidden="true">✎</span>&nbsp;Edit chart</a>
   {% endif %}
 </div>
 {% macro field_view(node, field) %}
@@ -15,7 +15,8 @@
   {% if kind == 'SECTION' or children %}
   <fieldset class="stack panel" id="chart-section-{{ field }}">
     <legend>{{ label if node.get('linkId') != '/medications' else 'Medication details' }}</legend>
-    {% for child in children %}{{ field_view(child, field ~ '-' ~ loop.index0) }}{% endfor %}
+    {% set fields %}{% for child in children %}{{ field_view(child, field ~ '-' ~ loop.index0) }}{% endfor %}{% endset %}
+    {% if fields | trim %}{{ fields }}{% else %}<p>Nothing recorded yet.</p>{% endif %}
   </fieldset>
   {% elif not editing %}
   {% set value = node.get('value') %}
@@ -84,6 +85,8 @@
     <label>Attach to {{ label | lower }} <input type="file" name="attachment_{{ key }}" accept="image/*,application/pdf" multiple></label>
     {% elif section.get('text') %}
     <p class="note-body">{{ section.text }}</p>
+    {% elif not section.get('attachments') and not (key == 'past' and nodes | selectattr('linkId', 'defined') | selectattr('linkId', 'equalto', '/conditions') | list) %}
+    <p>Nothing recorded yet.</p>
     {% endif %}
     {% for filename in section.get('attachments', []) %}
     <a class="text-link" href="{{ url_for('display_file', filename=filename) }}">{{ filename }}</a>

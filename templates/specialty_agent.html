@@ -20,7 +20,7 @@
 <section class="section" aria-labelledby="approved-entries">
   <h2 id="approved-entries">Your entries</h2>
   {% if context.entries %}
-  {% if summary %}<div class="panel stack"><h3>Local draft for your visit</h3><p class="note-body">{{ summary }}</p><p>Review the draft against the entries below.</p></div>{% endif %}
+  {% if summary %}<div class="panel stack"><h3>Darnabot’s draft for your visit</h3><p class="note-body">{{ summary }}</p><p>Review the draft against the entries below.</p></div>{% endif %}
   <ul class="record-list">
     {% for entry in context.entries %}
     <li class="record"><strong>{{ entry.title }}</strong><span>{{ entry.date }}</span>

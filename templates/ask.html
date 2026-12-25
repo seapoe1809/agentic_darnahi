@@ -1,5 +1,15 @@
 {% extends 'base.html' %}
 {% block title %}Ask · Darnahi{% endblock %}
+{% macro source_link(source) %}
+  {% set number = '[' ~ (source.position + 1) ~ '] ' if cited[source.turn_id] else '' %}
+  {% if source.filename is none %}
+  <li><a class="button" href="{{ url_for('chart') }}">{{ number }}Open Chartit</a></li>
+  {% elif source.page %}
+  <li><a class="button" href="{{ url_for('display_file', filename=source.filename, preview=1, version=versions.get((source.turn_id, source.position)), _anchor='page=' ~ source.page) }}">[{{ source.position + 1 }}] {{ source.filename }}, page {{ source.page }}</a></li>
+  {% else %}
+  <li><a class="button" href="{{ url_for('display_file', filename=source.filename, version=versions.get((source.turn_id, source.position))) }}">[{{ source.position + 1 }}] {{ source.filename }}</a></li>
+  {% endif %}
+{% endmacro %}
 {% block main %}
 <div class="actions heading-row">
   <div class="actions">
@@ -31,16 +41,15 @@
       {% endif %}
       {% if turn.id in citations %}
       <ul class="record-list" aria-label="Sources">
-        {% for source in citations[turn.id] %}
-          {% if source.filename is none %}
-          <li><a class="button" href="{{ url_for('chart') }}">Open Chartit</a></li>
-          {% elif source.page %}
-          <li><a class="button" href="{{ url_for('display_file', filename=source.filename, preview=1, version=versions.get((source.turn_id, source.position)), _anchor='page=' ~ source.page) }}">[{{ loop.index }}] {{ source.filename }}, page {{ source.page }}</a></li>
-          {% else %}
-          <li><a class="button" href="{{ url_for('display_file', filename=source.filename, version=versions.get((source.turn_id, source.position))) }}">[{{ loop.index }}] {{ source.filename }}</a></li>
-          {% endif %}
-        {% endfor %}
+        {% for source in citations[turn.id] if not cited[turn.id] or source.position + 1 in cited[turn.id] %}{{ source_link(source) }}{% endfor %}
       </ul>
+      {% set others = citations[turn.id] | rejectattr('position', 'in', cited_positions[turn.id]) | list if cited[turn.id] else [] %}
+      {% if others %}
+      <details>
+        <summary>Other files checked ({{ others | length }})</summary>
+        <ul class="record-list" aria-label="Other files checked">{% for source in others %}{{ source_link(source) }}{% endfor %}</ul>
+      </details>
+      {% endif %}
       {% endif %}
     {% endif %}
   </li>

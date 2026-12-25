@@ -2,32 +2,33 @@
 {% block title %}Record · Darnahi{% endblock %}
 {% block main %}
 <a class="text-link" href="{{ url_for('dicom_files') }}">← Records</a>
-<h1>{{ record.name }}</h1>
-<p>{{ record.kind }} · {{ record.size | filesizeformat }}</p>
+{% set folder, _, base = record.name.rpartition('/') %}
+<h1>{{ base }}</h1>
+<p>{{ record.kind }} · {{ record.size | filesizeformat }}{% if folder %} · in {{ folder | replace('_', ' ') }}{% endif %}</p>
 <div class="actions">
-  <a class="button primary" href="{{ url_for('display_file', filename=record.name, download=1) }}">Download original</a>
-  {% if record.kind == 'PDF' %}<a class="button" href="{{ url_for('display_file', filename=record.name, preview=1) }}">Open PDF</a>{% endif %}
+  {% if record.kind == 'PDF' %}<a class="button primary" href="{{ url_for('display_file', filename=record.name, preview=1) }}">Open PDF</a>{% endif %}
+  <a class="button{% if record.kind != 'PDF' %} primary{% endif %}" href="{{ url_for('display_file', filename=record.name, download=1) }}">Download original</a>
 </div>
 {% if can_analyze %}
 <section class="section panel stack" aria-labelledby="analysis-title"
          {% if job and job.state in ['queued', 'running', 'retry'] %}data-file-analysis{% endif %}>
-  <h2 id="analysis-title">File analysis</h2>
+  <h2 id="analysis-title">What Darnahi found</h2>
   {% if is_analyzed %}
     {% set details, keywords = tags | document_tags %}
-    {% if details.Summary %}<p>{{ details.Summary }}</p><p>{{ details.Type }} · {{ details.Date }}</p>{% endif %}
-    {% if keywords %}<p>{{ 'MedGemma tags' if details.Summary else 'Search keywords' }} · {{ keywords | join(' · ') }}</p>{% endif %}
-    <p>This file is available for search and Ask.</p>
+    {% if details.Summary %}<p>{{ details.Summary }}</p><p>{{ details.Type | replace('_', ' ') }}{% if details.Date != 'Unknown' %} · {{ details.Date }}{% endif %}</p>{% endif %}
+    {% if keywords %}<p>Topics: {{ keywords | join(', ') | replace('_', ' ') }}</p>{% endif %}
+    <p>Summaries are written by AI, so check the original. You can search this file and ask Darnabot about it.</p>
   {% elif not job %}
-    <p>Extract text and tags on this server so Darnabot can find this file.</p>
+    <p>Darnahi has not read this file yet. Read it to search it and ask about it.</p>
   {% endif %}
   {% if job and job.state in ['queued', 'running', 'retry'] %}
-    <p role="status">{% if job.state == 'queued' %}Queued for analysis.{% elif job.state == 'retry' %}{{ job.message }} The server will retry.{% elif is_analyzed %}Building the vector index and tags.{% else %}Extracting text on this server.{% endif %}</p>
+    <p role="status">{% if job.state == 'queued' %}Waiting to be read.{% elif job.state == 'retry' %}{{ job.message }} The server will retry.{% elif is_analyzed %}Writing the summary and search index.{% else %}Reading the file on this server.{% endif %}</p>
     <a class="text-link" href="{{ url_for('display_file', filename=record.name) }}">Refresh status</a>
   {% else %}
     {% if job and job.state == 'failed' %}<p class="notice error" role="alert">{{ job.message }}</p>{% endif %}
     <form method="post" action="{{ url_for('analyze_record', filename=record.name) }}">
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-      <button type="submit">{{ 'Analyze again' if is_analyzed else 'Analyze file' }}</button>
+      <button type="submit">{{ 'Read again' if is_analyzed else 'Read this file' }}</button>
     </form>
   {% endif %}
 </section>

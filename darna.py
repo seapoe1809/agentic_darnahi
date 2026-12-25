@@ -67,6 +67,7 @@ import ibs
 import measurements
 from local_assistant import default_model, embedding_model, embed_texts, installed_agent_models, selected_model
 from local_assistant import answer_with_codex, codex_model, compact_conversation
+from medication_safety import allergy_conflict_question, find_conflicts
 from record_intelligence import (
     AnalysisUnavailable, SUPPORTED_TYPES, extract_record, focused_excerpt, record_question, recorded_fact_question,
     relevant_excerpts, search_terms,
@@ -968,7 +969,9 @@ def ask():
         AssistantSourceVersion.turn_id.in_(turn_ids))}
     attachments = dict(db.session.query(AssistantAttachment.turn_id, AssistantAttachment.name).filter(
         AssistantAttachment.turn_id.in_(turn_ids)).all())
-    return render_template('ask.html', active='ask', turns=recent, replies=replies,
+    cited = {turn_id: cited_numbers(replies.get(turn_id, '')) for turn_id in turn_ids}
+    return render_template('ask.html', active='ask', turns=recent, replies=replies, cited=cited,
+                           cited_positions={turn_id: {number - 1 for number in numbers} for turn_id, numbers in cited.items()},
                            citations=citations, versions=versions, draft=draft, error=error, attachments=attachments,
                            codex_model=codex_model() if codex_enabled() else None,
                            immunization_turns={turn.id for turn in recent if immunization_question(turn.message)},
@@ -1047,7 +1050,51 @@ def conversation_context(turns):
     return summary, [compact(row) for row in recent], update
 
 
+def cited_numbers(answer):
+    """Passage numbers in an answer, written as [1], [1, 2] or [1][2]."""
+    return {int(number) for group in re.findall(r'\[(\d{1,2}(?:\s*,\s*\d{1,2})*)\]', answer)
+            for number in group.split(',')}
+
+
+def allergy_conflicts():
+    """Compare documented allergies with medicines across Chartit and every analyzed record."""
+    directory = account_directory('summary_dir')
+    passages = []
+    try:
+        chart_data, = account_health_reads([('get_chart_section', {'sections': ['allergies', 'medications', 'history']})])
+    except HealthReadUnavailable:
+        chart_data = {'available': False}
+    if chart_data['available']:
+        for section, rows in chart_data['sections'].items():
+            lead = 'Allergies: ' if section == 'allergies' else ''
+            passages += [((None, None, None), lead + ' '.join(str(value) for value in row.values())) for row in rows]
+    for analysis in RecordAnalysis.query.filter_by(user_id=current_user.id).order_by(RecordAnalysis.filename):
+        record = find_record(directory, analysis.filename)
+        if record and analysis.matches(record):
+            passages += [((record.name, chunk['page'], record_version(record)), chunk['text'])
+                         for chunk in json.loads(analysis.chunks)]
+    conflicts = find_conflicts(passages)
+    if not conflicts:
+        return None
+    citations, lines = [], []
+
+    def cite(sources):
+        for source in sources[:3]:
+            if source not in citations:
+                citations.append(source)
+        return ''.join(f'[{citations.index(source) + 1}]' for source in sources[:3])
+
+    for family, label, allergic, medicines in conflicts:
+        named = ', '.join(f'{name} {cite(sources)}' for name, sources in medicines.items())
+        lines.append(f'• Your records list an allergy in the {family} family {cite(allergic)}. '
+                     f'They also mention {named} ({label}).')
+    return ('Possible conflict found. Check with a clinician or pharmacist before taking this medicine.\n\n' + '\n'.join(lines) +
+            '\n\nThis check covers common drug families only, and the records may be out of date.'), citations
+
+
 def answer_from_records(question):
+    if allergy_conflict_question(question) and (found := allergy_conflicts()):
+        return found
     if immunization_question(question):
         if not immunization_enabled():
             return 'Enable the Wellness tracker in Optional modules to see your entries here.', []
@@ -1066,7 +1113,7 @@ def answer_from_records(question):
             return 'The local record service is unavailable. You can still open and search your files in Records.', []
         matches = result['passages']
         if not matches:
-            return ('No matching excerpts in your analyzed records. Open a record and choose Analyze file, '
+            return ('No matching excerpts in the records Darnahi has read. In Records, choose Read new files, '
                     'then try the document name or a specific term.'), []
         # Each passage starts with its document date so "latest" questions pick the newest result.
         dates = {}
@@ -1083,7 +1130,7 @@ def answer_from_records(question):
         if not re.match(r'^\s*(?:please\s+)?(?:search|find|list|show)\b', question, re.IGNORECASE):
             try:
                 answer = explain_excerpts(question, passages)
-                citations_used = {int(number) for number in re.findall(r'\[(\d{1,2})\]', answer)}
+                citations_used = cited_numbers(answer)
                 if citations_used and citations_used <= set(range(1, len(passages) + 1)):
                     return answer, citations
             except ModelUnavailable:
@@ -1447,7 +1494,7 @@ def analyze_record(filename):
         abort(422, 'This file type cannot be analyzed.')
     enqueue_analysis(current_user.id, record)
     db.session.commit()
-    flash('File queued for analysis.')
+    flash('Darnahi will read this file shortly.')
     return redirect(url_for('display_file', filename=filename), code=303)
 
 

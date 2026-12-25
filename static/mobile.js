@@ -277,7 +277,6 @@ trackerKind?.addEventListener('change', () => {
   save.textContent = wellness ? 'Save wellness report' : 'Save immunization';
   save.value = 'save';
   form.elements.recommendation.value = '';
-  form.elements.person.readOnly = false;
 });
 
 const noteSort = document.querySelector('[data-sort-notes]');

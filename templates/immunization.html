@@ -10,7 +10,7 @@
   <div class="actions wellness-score {{ score[1] }}">
     <span class="wellness-heart" aria-hidden="true">♥</span>
     <strong>{{ score[0] }}% completed</strong>
-    <span>{{ score[2] }}{% if score[3] %} · {{ score[3] }}{% endif %}</span>
+    <span>{{ score[2] }}</span>
   </div>
   <progress max="{{ recommendations | length }}" value="{{ completed }}" aria-label="Recommendations completed"></progress>
   <p>{{ completed }} of {{ recommendations | length }} recommendations marked done.</p>
@@ -64,7 +64,7 @@
       </select>
     </label>
     <label><span data-tracker-name>{{ 'Report or screening name' if values.kind == 'wellness' else 'Vaccine' }}</span> <input name="vaccine" maxlength="120" required value="{{ values.vaccine }}"></label>
-    <label>Date given <input name="given" type="date" required value="{{ values.given }}"></label>
+    <label>Date <input name="given" type="date" required value="{{ values.given }}"></label>
     <label>Notes <textarea name="note" rows="2" maxlength="2000">{{ values.note }}</textarea></label>
     {% if attachments or values.attachment %}
     <label>Link an uploaded record

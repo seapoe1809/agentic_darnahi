@@ -12,7 +12,7 @@
 !specialty_catalog/
 !specialty_catalog/**
 !darnabot/
-!darnabot/motivation.json
+!darnabot/*.json
 !install_module/
 !install_module/**
 !docker/

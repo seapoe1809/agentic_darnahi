@@ -6,7 +6,7 @@ harnesses/samples (PDF, scanned PDF, C-CDA XML, FHIR JSON, handwritten photos, C
 for local analysis, checks extraction, search, Ask answers and citations, notes, Chartit, encrypted
 sharing, account isolation, path safety and the phone layout. Everything it created is deleted at the end.
 
-    .venv/bin/python harnesses/e2e_check.py [--live-share] [--report-dir DIR] [--keep]
+    .venv/bin/python harnesses/e2e_check.py [--part records|modules] [--live-share] [--report-dir DIR] [--keep]
 
 Exit status: 0 when every required check passes, 1 when any fails. Warnings (answer quality, optional
 tools) do not fail the run. Writes report.json and report.md to the report directory.
@@ -25,6 +25,7 @@ import sys
 import tempfile
 import time
 import traceback
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -65,18 +66,58 @@ PHONE_PAGES = ['/', '/summary/', '/ask', '/upload', '/share', '/chart', '/notes/
                '/modules/applehealth?tab=overview', '/modules/applehealth?tab=metrics', '/modules/applehealth?tab=sleep',
                '/modules/applehealth?tab=workouts', '/modules/applehealth?tab=import', '/modules/fitbit?tab=overview',
                '/modules/fitbit?tab=activity', '/modules/fitbit?tab=heart', '/modules/fitbit?tab=sleep',
-               '/modules/fitbit?tab=trends', '/modules/fitbit?tab=import']
+               '/modules/fitbit?tab=trends', '/modules/fitbit?tab=import', '/modules/immunization', '/specialties/ibs',
+               '/chart?edit=1', '/register', '/settings/accounts/new', '/pabv', '/folder', '/page-that-does-not-exist']
+# Text below the WCAG AA contrast of 4.5:1 (3:1 for large text), measured on solid backgrounds.
+CONTRAST = '''() => {
+    const canvas = document.createElement('canvas').getContext('2d', {willReadFrequently: true});
+    const rgba = value => { canvas.clearRect(0, 0, 1, 1); canvas.fillStyle = value; canvas.fillRect(0, 0, 1, 1);
+                            return [...canvas.getImageData(0, 0, 1, 1).data]; };
+    const light = c => { const [r, g, b] = c.map(v => { v /= 255; return v <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4; });
+                         return .2126 * r + .7152 * g + .0722 * b; };
+    const found = [];
+    for (const e of document.querySelectorAll('main *, header *, nav *')) {
+        if (![...e.childNodes].some(n => n.nodeType === 3 && n.textContent.trim()) || e.closest('svg, [aria-hidden=true], [hidden]')) continue;
+        const s = getComputedStyle(e), box = e.getBoundingClientRect();
+        if (!box.width || !box.height || s.visibility === 'hidden') continue;
+        let back = null;
+        for (let p = e; p; p = p.parentElement) {
+            const ps = getComputedStyle(p);
+            if (ps.backgroundImage !== 'none') { back = null; break; }
+            const c = rgba(ps.backgroundColor);
+            if (c[3] === 255) { back = c; break; }
+            if (c[3]) { back = null; break; }
+        }
+        if (!back) continue;
+        const a = light(rgba(s.color).slice(0, 3)), b = light(back.slice(0, 3));
+        const ratio = (Math.max(a, b) + .05) / (Math.min(a, b) + .05), size = parseFloat(s.fontSize);
+        if (ratio < (size >= 24 || (size >= 18.66 && s.fontWeight >= 700) ? 3 : 4.5))
+            found.push(`${e.textContent.trim().slice(0, 30)} ${ratio.toFixed(1)}:1`);
+    }
+    return found.slice(0, 5);
+}'''
 
 
 class Report:
-    def __init__(self):
+    def __init__(self, part='all'):
         self.checks = []
+        self.part = part
+
+    def wanted(self, name):
+        """Each part runs its own checks plus the sign-in and account setup both need."""
+        if self.part == 'records':
+            return not name.startswith('modules:')
+        if self.part == 'modules':
+            return name.startswith(('modules:', 'server:', 'phone:', 'auth: sign in', 'accounts: a second account'))
+        return True
 
     def add(self, name, status, detail='', seconds=0.0):
         self.checks.append({'name': name, 'status': status, 'detail': str(detail)[:2000], 'seconds': round(seconds, 1)})
         print(f'[{status.upper():4}] {name}{" - " + str(detail)[:300] if detail else ""}', flush=True)
 
     def run(self, name, function, *, soft=False):
+        if not self.wanted(name):
+            return
         started = time.monotonic()
         try:
             detail = function()
@@ -310,6 +351,9 @@ def check_all(instance, report, args):
             fields = {tag.split(': ', 1)[0] for tag in values if ': ' in tag}
             if not {'Summary', 'Date', 'Type'} <= fields:
                 problems.append(f'{name} has no model summary/date/type')
+            summary = next((tag for tag in values if tag.startswith('Summary: ')), '')
+            if len(summary) > 215 and summary[-1] not in '.!?…':
+                problems.append(f'{name} summary is cut off: {summary[-40:]!r}')
             noise = NOISE_KEYWORDS.intersection(tag.casefold() for tag in values)
             if noise:
                 problems.append(f'{name} has markup keywords {sorted(noise)}')
@@ -383,6 +427,8 @@ def check_all(instance, report, args):
         assert 'lab_results_2026-11-03.pdf' in sources, f'Answer does not cite the lab report: {sources}'
         if '7.1' in answer and '2026-05-20' not in answer and not re.search(r'May\W+(20\W+)?2026', answer):
             raise Warning(f'The older A1c 7.1 % (2026-05-20) is not given its own date: {answer[:400]!r}')
+        page = admin.client.get('/ask').text
+        assert '**' not in answer and 'aria-label="Sources"' in page, 'The answer shows Markdown or has no sources.'
         return answer[:200]
     report.run('ask: lab value answered from records with citation', ask_a1c)
 
@@ -399,11 +445,30 @@ def check_all(instance, report, args):
     report.run('ask: documented allergy is found', ask_allergy, soft=True)
 
     def ask_insight():
-        answer, _ = ask('Do my records show a conflict between my allergies and any prescribed medication?')
+        answer, sources = ask('Do my records show a conflict between my allergies and any prescribed medication?')
         folded = answer.casefold()
-        if not ('penicillin' in folded and 'amoxicillin' in folded):
-            raise Warning(f'Penicillin allergy vs amoxicillin prescription not flagged: {answer[:500]!r}')
-    report.run('insight: penicillin allergy vs amoxicillin prescription', ask_insight, soft=True)
+        assert 'possible conflict' in folded and 'penicillin' in folded and 'amoxicillin' in folded, \
+            f'Penicillin allergy vs amoxicillin prescription not flagged: {answer[:500]!r}'
+        assert 'handwritten_prescription.jpg' in sources and 'continuity_of_care_document.xml' in sources, sources
+        assert 'lisinopril' not in folded and 'cefpodoxime' not in folded, f'An unrelated medicine was flagged: {answer!r}'
+    report.run('insight: penicillin allergy vs amoxicillin prescription', ask_insight)
+
+    def conflict_rules():
+        sys.path.insert(0, str(ROOT))
+        from darna import cited_numbers
+        from local_assistant import plain_text
+        from medication_safety import find_conflicts
+        clear = ('No known drug allergies. Medications: amoxicillin 500 mg', 'NKDA. Rx amoxicillin',
+                 'Allergies: penicillin. Avoid amoxicillin.', 'Allergies: penicillin Medications: metformin 500 mg',
+                 'Allergies: none. Aspirin 81 mg daily', 'Seasonal allergies. Takes ibuprofen')
+        for text in clear:
+            assert not find_conflicts([('a', text)]), f'False alarm for {text!r}'
+        for text in ('Allergies: penicillin (hives) Medications: amoxicillin 500 mg', 'Sulfa allergy. Discharge: Bactrim DS twice daily',
+                     'Allergic to aspirin. Prescribed naproxen 250 mg', 'Allergy: codeine Rx oxycodone 5 mg'):
+            assert find_conflicts([('a', text)]), f'Missed a conflict in {text!r}'
+        assert cited_numbers('A [1, 2] and B [4]') == {1, 2, 4}, 'Grouped citations are not recognised.'
+        assert plain_text('* **7.8 %** on 2026-11-03') == '• 7.8 % on 2026-11-03', 'Markdown is not cleaned.'
+    report.run('insight: allergy rules, citations and plain text', conflict_rules)
 
     def ask_trend():
         answer, _ = ask('How did my blood pressure change in my records?')
@@ -787,6 +852,199 @@ def check_all(instance, report, args):
             'Second account saw ADMIN Fitbit data.'
     report.run('modules: Fitbit import per account', fitbit_module)
 
+    def wellness_tracker():
+        closed = admin.client.get('/modules/immunization')
+        assert closed.status_code == 302, 'The Wellness tracker opened before it was added.'
+        enable = admin.post('/execute_script', data={'module': 'Immunization_Tracker'},
+                            page='/install?app_name_file=Immunization_Tracker')
+        assert enable.status_code == 303 and 'Wellness tracker' in admin.client.get('/').text, \
+            'Adding the Wellness tracker did not put it on Home.'
+        form = admin.client.get('/chart', params={'edit': 1}).text
+        saved = admin.post('/chart', data={
+            re.search(r'Date of birth <input name="([^"]+)"', form).group(1): '1960-05-01',
+            re.search(r'Biological sex\s*<select name="([^"]+)"', form).group(1): '0',
+            'history_past': 'Type 2 diabetes since 2019. Hypertension.',
+            'chart_revision': re.search(r'name="chart_revision" value="([^"]*)"', form).group(1)}, page='/chart?edit=1')
+        assert saved.status_code == 303, f'Saving age and sex returned {saved.status_code}.'
+        page = admin.client.get('/modules/immunization').text
+        assert 'Shingles vaccine' in page and 'Breast screening' in page, 'Age and sex did not select recommendations.'
+        today = datetime.now().date()
+        done = admin.post('/modules/immunization', data={'action': 'done', 'vaccine': 'Influenza vaccine', 'kind': 'immunization',
+                                                         'given': today.isoformat(), 'recommendation': 'flu'})
+        assert done.status_code == 303, f'Marking a recommendation done returned {done.status_code}.'
+        page = admin.client.get('/modules/immunization').text
+        assert re.search(r'1 of \d+ recommendations marked done', page), 'The score did not count the entry.'
+        future = admin.post('/modules/immunization', data={
+            'action': 'done', 'vaccine': 'Tdap vaccine', 'kind': 'immunization', 'recommendation': 'tdap',
+            'given': (today + timedelta(days=30)).isoformat()})
+        assert future.status_code == 400, f'A future completion date was accepted ({future.status_code}).'
+        entry = instance.query('SELECT id FROM immunization ORDER BY id LIMIT 1')[0][0]
+        edited = admin.post(f'/modules/immunization/{entry}/edit', data={
+            'action': 'save', 'vaccine': 'Influenza vaccine', 'kind': 'immunization', 'recommendation': 'flu',
+            'given': today.isoformat(), 'note': 'Synthetic left arm'})
+        assert edited.status_code == 303 and 'Synthetic left arm' in admin.client.get('/modules/immunization').text, \
+            'Editing an entry did not save the note.'
+        answer, _ = ask('Show my immunizations')
+        assert 'Influenza vaccine' in answer, f'Darnabot did not list the immunization: {answer[:200]!r}'
+        second.post('/execute_script', data={'module': 'Immunization_Tracker'}, page='/install?app_name_file=Immunization_Tracker')
+        assert 'Synthetic left arm' not in second.client.get('/modules/immunization').text, 'Second account saw ADMIN entries.'
+        stolen = second.client.get(f'/modules/immunization/{entry}/edit')
+        assert stolen.status_code == 404, f'Second account opened an ADMIN entry ({stolen.status_code}).'
+    report.run('modules: Wellness tracker per account', wellness_tracker)
+
+    def wellness_scores():
+        sys.path.insert(0, str(ROOT))
+        from wellness import completion_score
+        for done, total in ((7, 10), (9, 10), (1, 10), (4, 10)):
+            percentage, *_, extra = completion_score(done, total)
+            claimed = re.search(r'>(\d+)%', extra or '')
+            assert not claimed or percentage > int(claimed.group(1)), f'{percentage}% is labelled {extra!r}.'
+    report.run('modules: Wellness score label matches the percentage', wellness_scores)
+
+    def specialty_agents():
+        catalog = admin.client.get('/specialties').text
+        for agent in ('immunization', 'mental-health', 'ibs'):
+            assert f'/specialties/{agent}' in catalog, f'{agent} is missing from the catalog.'
+            package = admin.client.get(f'/specialties/{agent}/package')
+            assert package.status_code == 200 and {'manifest', 'signature'} == set(package.json()), 'Signed package is incomplete.'
+        blocked = admin.post('/specialties/ibs', data={'action': 'review'})
+        assert blocked.status_code == 403, f'An agent read notes before it was enabled ({blocked.status_code}).'
+        saved = admin.post('/notes/new', data={'title': 'Evening cramps', 'body': 'Cramps two hours after dinner, settled by 21:00.',
+                                               'date': '2026-12-02', 'time': '21:00', 'category': 'ibs_notes', 'action': 'save'})
+        assert saved.status_code == 303
+        assert admin.post('/specialties/ibs', data={'action': 'enable'}).status_code == 303
+        review = admin.post('/specialties/ibs', data={'action': 'review'})
+        assert review.status_code == 200 and 'Evening cramps' in review.text, 'The IBS agent did not show the IBS note.'
+        assert 'Sinus symptoms' not in review.text, 'The IBS agent read a note outside its scope.'
+        second.post('/specialties/ibs', data={'action': 'enable'})
+        other = second.post('/specialties/ibs', data={'action': 'review'})
+        assert other.status_code == 200 and 'Evening cramps' not in other.text, 'Second account saw an ADMIN note.'
+        draft = admin.post('/specialties/ibs', data={'action': 'summarize'})
+        assert draft.status_code == 200 and 'Evening cramps' in draft.text, f'Visit summary returned {draft.status_code}.'
+        assert admin.post('/specialties/ibs', data={'action': 'disable'}).status_code == 303
+        assert admin.post('/specialties/ibs', data={'action': 'review'}).status_code == 403, 'A disabled agent still read notes.'
+        if 'Darnabot’s draft for your visit' not in draft.text:
+            raise Warning('The local model did not write a visit summary.')
+    report.run('specialty agents: scope, opt-in, summary and isolation', specialty_agents)
+
+    def note_draft():
+        note = {'title': 'Fever diary', 'body': 'Temperature 38.4 C at 08:00 with chills. No cough.', 'date': '2026-12-03',
+                'time': '08:00', 'category': 'general'}
+        count = instance.query('SELECT COUNT(*) FROM personal_note')[0][0]
+        drafted = admin.post('/notes/new', data={**note, 'action': 'draft'})
+        assert instance.query('SELECT COUNT(*) FROM personal_note')[0][0] == count, 'Drafting saved a note before review.'
+        assert note['body'] in drafted.text, 'Drafting lost the original text.'
+        if drafted.status_code == 503:
+            raise Warning('The local model could not draft a note.')
+        match = re.search(r'<textarea name="draft"[^>]*>(.*?)</textarea>', drafted.text, re.S)
+        assert match, 'No draft to review.'
+        assert '38.4' in match.group(1), f'The draft changed or dropped the temperature: {match.group(1)[:300]!r}'
+        used = admin.post('/notes/new', data={**note, 'action': 'use-draft', 'draft': 'Reviewed synthetic draft.'})
+        assert used.status_code == 200 and 'Reviewed synthetic draft.' in used.text, 'Using the draft did not fill the note.'
+    report.run('notes: Darnabot draft keeps the facts and waits for review', note_draft)
+
+    def note_edit():
+        path = f'/notes/{note_id[0]}'
+        saved = admin.post(f'{path}/edit', data={'title': 'Sinus symptoms', 'body': 'Facial pressure, better on day 6.',
+                                                 'date': '2026-12-01', 'time': '', 'category': 'general', 'action': 'save'})
+        assert saved.status_code == 303 and 'better on day 6' in admin.client.get(path).text, 'Editing a note did not save.'
+        assert 'Sinus symptoms' in admin.client.get('/summary/', params={'search': 'better on day 6'}).text, 'Search missed the note.'
+        for route in (path, f'{path}/edit'):
+            assert second.client.get(route).status_code == 404, f'Second account opened {route}.'
+    report.run('notes: edit, search and account isolation', note_edit)
+
+    def chart_medication():
+        page = admin.client.get('/chart', params={'edit': 1}).text
+        revision = re.search(r'name="chart_revision" value="([^"]*)"', page).group(1)
+        added = admin.post('/chart', data={'chart_revision': revision, 'add_medication': 'new',
+                                           'history_past': 'Type 2 diabetes since 2019. Hypertension.'}, page='/chart?edit=1')
+        assert added.status_code == 303, f'Adding a medication row returned {added.status_code}.'
+        page = admin.client.get('/chart', params={'edit': 1}).text
+        field = re.search(r'Medication <input name="([^"]+)"', page)
+        assert field, 'The new medication row has no name field.'
+        stale = admin.post('/chart', data={'chart_revision': revision, 'history_past': 'Overwritten'}, page='/chart?edit=1')
+        assert stale.status_code == 409, f'A stale chart edit was accepted ({stale.status_code}).'
+        fields = dict(re.findall(r'<input name="([\d-]+)"[^>]*? value="([^"]*)"', page))
+        fields.update(re.findall(r'<select name="([\d-]+)">(?:(?!</select>).)*?<option value="(\d+)" selected', page, re.S))
+        saved = admin.post('/chart', data={**fields, field.group(1): 'Metformin',
+                                           'chart_revision': re.search(r'name="chart_revision" value="([^"]*)"', page).group(1),
+                                           'history_past': 'Type 2 diabetes since 2019. Hypertension.'}, page='/chart?edit=1')
+        assert saved.status_code == 303 and 'Metformin' in admin.client.get('/chart').text, 'The medication was not saved.'
+        before = instance.query('SELECT COALESCE(MAX(id), 0) FROM assistant_turn')[0][0]
+        assert admin.post('/ask', data={'topic': 'medications'}).status_code == 303
+        reply = instance.query('SELECT response FROM assistant_reply WHERE turn_id > ?', before)
+        assert reply and 'Metformin' in reply[0][0], f'The My medications shortcut missed the chart: {reply}'
+    report.run('chartit: medications, stale edits and the Ask shortcut', chart_medication)
+
+    def reread():
+        name = 'glucose_log_2026-11.csv'
+        page = admin.client.get(f'/summary/{name}').text
+        again = admin.client.post(f'/summary/{name}/analyze', data={'csrf_token': csrf(page)})
+        assert again.status_code == 303, f'Analyzing again returned {again.status_code}.'
+        assert wait_for_analysis(instance, [name], 300)[name] == 'ready'
+        extra = instance.root / 'records' / 'Health_files' / 'summary' / 'copied_in.txt'
+        extra.write_text('Synthetic ferritin 81 ng/mL on 2026-10-01.')
+        assert admin.post('/summary/index', page='/summary/').status_code == 303
+        assert wait_for_analysis(instance, [extra.name], 300)[extra.name] == 'ready', 'Read new files missed a copied-in file.'
+        answer, sources = ask('What was my ferritin result?')
+        assert '81' in answer and extra.name in sources, f'The new file was not used: {answer[:200]!r} {sources}'
+    report.run('records: analyze again and read new files', reread)
+
+    def ask_errors():
+        empty = admin.post('/ask', data={'message': ''})
+        assert empty.status_code == 400, f'An empty question returned {empty.status_code}.'
+        bad = admin.post('/ask', data={'message': 'Read this'}, files={'attachment': ('notes.exe', b'MZ', 'application/octet-stream')})
+        assert bad.status_code == 400 and 'Attach a PDF' in bad.text and 'Read this' in bad.text, \
+            'A wrong attachment type was not explained, or the question was lost.'
+        codex = admin.post('/ask', data={'message': 'Hello', 'action': 'codex'})
+        assert codex.status_code == 403, f'A cloud answer was possible without opting in ({codex.status_code}).'
+    report.run('ask: clear errors and no cloud without opt-in', ask_errors)
+
+    def ask_followup():
+        ask('In one sentence, what does the blood test ferritin measure?')
+        answer, _ = ask('Is a low value of it linked to tiredness? Answer briefly.')
+        if not re.search(r'ferritin|iron', answer, re.I):
+            raise Warning(f'The follow-up lost the topic: {answer[:300]!r}')
+    report.run('ask: follow-up question keeps the topic', ask_followup, soft=True)
+
+    def ask_clear():
+        assert admin.post('/ask', data={'action': 'clear'}).status_code == 303
+        owner = "(SELECT id FROM user WHERE username = 'ADMIN')"
+        assert not instance.query(f'SELECT 1 FROM assistant_turn WHERE user_id = {owner}'), 'Questions were kept.'
+        assert not instance.query(f'SELECT 1 FROM assistant_memory WHERE user_id = {owner}'), 'Memory was kept.'
+        for table in ('assistant_reply', 'assistant_source', 'assistant_attachment'):
+            left = instance.query(f'SELECT 1 FROM {table} WHERE turn_id NOT IN (SELECT id FROM assistant_turn)')
+            assert not left, f'{table} rows were left behind.'
+    report.run('ask: Clear conversation removes questions, attachments and memory', ask_clear)
+
+    def settings():
+        for theme in ('dark', 'light'):
+            admin.post('/settings/theme', data={'theme': theme}, page='/settings')
+            assert f'data-theme="{theme}"' in admin.client.get('/').text, f'{theme} mode was not applied.'
+        admin.post('/settings/theme', data={'theme': 'system'}, page='/settings')
+        assert 'data-theme' not in admin.client.get('/').text, 'System theme was not restored.'
+        denied = second.post('/settings/stop-server', page='/settings')
+        assert denied.status_code == 403, f'A second account could stop the server ({denied.status_code}).'
+        assert admin.client.get('/settings/connection-qr').status_code == 200, 'The connection QR did not load.'
+        refused = admin.post('/settings/ollama/model', data={'model': 'not-installed:latest'}, page='/settings')
+        assert refused.status_code == 303 and not instance.query('SELECT 1 FROM ollama_preference'), 'An unknown model was saved.'
+    report.run('settings: theme, server controls and model choice', settings)
+
+    def password_change():
+        name, old, new = 'synthetic-three', 'synthetic-three-password', 'synthetic-three-changed'
+        admin.post('/settings/accounts/new', data={'username': name, 'password': old, 'confirm_password': old})
+        phone, laptop = Session(instance, name, old), Session(instance, name, old)
+        phone.login()
+        laptop.login()
+        wrong = phone.post('/register', data={'username': name, 'current_password': 'nope', 'password': new})
+        assert wrong.status_code == 400, f'A wrong current password was accepted ({wrong.status_code}).'
+        assert phone.post('/register', data={'username': name, 'current_password': old, 'password': new}).status_code == 303
+        assert laptop.client.get('/').status_code in (302, 303), 'Another device stayed signed in after a password change.'
+        Session(instance, name, new).login()
+        help_text = admin.client.get('/settings/accounts/new').text
+        assert 'Capitalization matters' not in help_text, 'Create account says usernames are case sensitive, but they are not.'
+    report.run('accounts: changing a password signs out other devices', password_change)
+
     def traversal():
         for path in ('/summary/..%2f..%2finstance%2fusers.db', '/summary/../instance/users.db',
                      '/folder/..%2f..%2finstance', '/summary/chart.json', '/%2e%2e/%2e%2e/etc/passwd',
@@ -812,6 +1070,7 @@ def chromium_path():
 
 
 def phone_checks(instance, report, args):
+    """Run the layout, dark mode and large text checks in parallel browsers."""
     try:
         from playwright.sync_api import sync_playwright
     except ImportError:
@@ -820,12 +1079,19 @@ def phone_checks(instance, report, args):
     shots = args.report_dir / 'phone'
     shots.mkdir(parents=True, exist_ok=True)
     pages = [*PHONE_PAGES, '/summary/lab_results_2026-11-03.pdf', '/summary/handwritten_symptom_log.jpg']
-    with sync_playwright() as playwright:
+    if args.part != 'all':
+        pages = [path for path in pages if path.startswith('/modules/') == (args.part == 'modules')]
+    console = []
+
+    def visit(task):
+        with sync_playwright() as playwright:
+            browse(playwright, *task)
+
+    def browse(playwright, kind, pages):
         browser = playwright.chromium.launch(executable_path=chromium_path())
         context = browser.new_context(viewport={'width': 390, 'height': 844}, device_scale_factor=2,
                                       is_mobile=True, has_touch=True)
         page = context.new_page()
-        console = []
         page.on('console', lambda message: console.append(f'{page.url}: {message.text}')
                 if message.type == 'error' else None)
         page.on('pageerror', lambda error: console.append(f'{page.url}: {error}'))
@@ -834,11 +1100,12 @@ def phone_checks(instance, report, args):
         page.fill('input[name=password]', PASSWORD)
         page.press('input[name=password]', 'Enter')
         page.wait_for_load_state('networkidle')
-        for path in pages:
+        for path in pages if kind == 'layout' else ():
             def layout(path=path):
                 response = page.goto(instance.base + path)
                 page.wait_for_load_state('networkidle')
-                assert response.status == 200, f'{path} returned {response.status}'
+                expected = 404 if 'does-not-exist' in path else 200
+                assert response.status == expected, f'{path} returned {response.status}'
                 metrics = page.evaluate('''() => {
                     const width = document.documentElement.clientWidth;
                     const wide = [...document.querySelectorAll('body *')].filter(e => {
@@ -872,12 +1139,67 @@ def phone_checks(instance, report, args):
                     notes.append(f'small tap targets {metrics["small"]}')
                 if metrics['tinyInputs']:
                     notes.append(f'{metrics["tinyInputs"]} inputs under 16px font (iOS zooms on focus)')
+                unlabelled = page.evaluate('''() => [...document.querySelectorAll('input, select, textarea')]
+                    .filter(e => e.type !== 'hidden' && !e.labels?.length && !e.getAttribute('aria-label') && !e.getAttribute('aria-labelledby'))
+                    .map(e => e.name || e.type)''')
+                if unlabelled:
+                    notes.append(f'inputs without a label {unlabelled}')
+                if faint := page.evaluate(CONTRAST):
+                    notes.append(f'low contrast {faint}')
                 if notes:
                     raise Warning('; '.join(notes))
             report.run(f'phone: {path} fits a 390px screen', layout)
-        report.run('phone: no JavaScript errors', lambda: (_ for _ in ()).throw(AssertionError(console[:5]))
-                   if console else None)
+
+        def comfort(name):
+            problems = []
+            page.emulate_media(color_scheme='dark' if name == 'dark' else 'light')
+            for path in pages:
+                page.goto(instance.base + path)
+                page.wait_for_load_state('networkidle')
+                if name == 'large text':
+                    page.add_style_tag(content='html { font-size: 150% !important; }')
+                    extra = page.evaluate('document.documentElement.scrollWidth - document.documentElement.clientWidth')
+                    if extra > 1:
+                        wide = page.evaluate('''() => [...document.querySelectorAll('main *')].filter(e =>
+                            e.getBoundingClientRect().right > document.documentElement.clientWidth + 1).slice(0, 4)
+                            .map(e => e.tagName.toLowerCase() + '.' + (e.getAttribute('class') || ''))''')
+                        problems.append(f'{path} scrolls sideways by {extra}px {wide}')
+                elif faint := page.evaluate(CONTRAST):
+                    problems.append(f'{path} {faint}')
+                if path in ('/', '/ask', '/summary/', '/chart', '/settings', '/modules/measurements?kind=bp'):
+                    slug = re.sub(r'[^a-z0-9]+', '-', path.strip('/').casefold()).strip('-') or 'home'
+                    page.screenshot(path=str(shots / f'{name.replace(" ", "-")}-{slug}.png'), full_page=True)
+            if problems:
+                raise Warning('; '.join(problems))
+            return f'{len(pages)} pages'
+        if kind == 'dark':
+            report.run('phone: dark mode text is readable', lambda: comfort('dark'))
+        if kind == 'large text':
+            report.run('phone: large text does not scroll sideways', lambda: comfort('large text'))
+
+        def interactions():
+            page.goto(instance.base + '/modules/immunization')
+            page.select_option('[data-tracker-kind]', 'wellness')
+            assert page.inner_text('[data-tracker-save]') == 'Save wellness report', 'The Wellness form did not switch type.'
+            page.goto(instance.base + '/settings')
+            page.click('details.advanced > summary')
+            extra = page.evaluate('document.documentElement.scrollWidth - document.documentElement.clientWidth')
+            page.screenshot(path=str(shots / 'settings-advanced.png'), full_page=True)
+            assert extra <= 1, f'The open Advanced section scrolls sideways by {extra}px.'
+        if kind == 'forms':
+            report.run('phone: Wellness form and Advanced settings respond', interactions)
         browser.close()
+
+    tasks = [('forms', [])] if args.part != 'records' else []
+    for index in range(3):
+        tasks += [('layout', pages[index::3]), ('dark', pages[index::3]), ('large text', pages[index::3])]
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        for future in [pool.submit(visit, task) for task in tasks]:
+            future.result()
+    # A 404 page logs its own status; every other console message is a fault.
+    console[:] = [line for line in console if 'does-not-exist' not in line]
+    report.run('phone: no JavaScript errors', lambda: (_ for _ in ()).throw(AssertionError(console[:5]))
+               if console else None)
 
 
 def write_report(report, directory, started):
@@ -906,12 +1228,14 @@ def main():
     parser.add_argument('--analysis-timeout', type=int, default=900)
     parser.add_argument('--live-share', action='store_true', help='Also open a real one-use Gradio share link.')
     parser.add_argument('--no-ui', dest='ui', action='store_false', help='Skip the Playwright phone checks.')
+    parser.add_argument('--part', choices=('all', 'records', 'modules'), default='all',
+                        help='Run half the checks. Start both halves at once, on different --port values, to finish sooner.')
     parser.add_argument('--keep', action='store_true', help='Keep the temporary instance for debugging.')
     args = parser.parse_args()
     started = datetime.now()
     args.report_dir = (args.report_dir or ROOT / 'harnesses' / 'reports' / f'{started:%Y-%m-%d_%H%M}').resolve()
     args.report_dir.mkdir(parents=True, exist_ok=True)
-    report = Report()
+    report = Report(args.part)
     instance = Instance(free_port(args.port), keep=args.keep)
     report.run('prompts: local model instructions stay under half a page', prompt_sizes)
     try:

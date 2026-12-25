@@ -23,7 +23,7 @@
   <section class="section" aria-labelledby="record-type-{{ loop.index }}">
     <h3 id="record-type-{{ loop.index }}">{{ kind }}</h3>
     {% for day, items in days %}
-    <h4 class="record-date"><time datetime="{{ day.isoformat() }}">{{ day.isoformat() }}</time></h4>
+    <h4 class="record-date">{% if not items | selectattr(0) | list %}Added {% endif %}<time datetime="{{ day.isoformat() }}">{{ day.isoformat() }}</time></h4>
     <ul class="record-list">
       {% for note, record in items %}
       <li>
