@@ -61,7 +61,8 @@ p { margin: .6rem 0 1rem; color: var(--muted); overflow-wrap: anywhere; }
 a.tile:hover, a.record:hover { border-color: var(--accent); background: var(--soft); }
 .record-list { list-style: none; margin: 0; padding: 0; display: grid; gap: .5rem; }
 .note-body { white-space: pre-wrap; overflow-wrap: anywhere; }
-.note-body + .button { margin-block-start: 1rem; }
+.note-body + .button, .note-body + .actions { margin-block-start: 1rem; }
+#backup details > * + * { margin-block-start: .7rem; }
 .dock { position: sticky; bottom: 0; z-index: 2; background: var(--paper); border-block-start: 1px solid var(--line); padding-block: .5rem max(.5rem, env(safe-area-inset-bottom)); }
 .dock-items { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .5rem; max-width: 40rem; }
 .dock a { display: flex; align-items: center; justify-content: center; flex-direction: column; gap: .25rem; min-height: 50px; padding: .25rem 0; text-decoration: none; color: var(--muted); font-size: min(.8rem, 4vw); font-weight: 650; border: 1px solid var(--control-line); border-radius: .75rem; background: var(--paper); box-shadow: var(--raised); }
@@ -112,6 +113,9 @@ summary { display: list-item; cursor: pointer; padding-block: .6rem; min-height:
 .notice, .provider { background: var(--soft); color: var(--accent-strong); border: 1px solid var(--line); padding: .6rem .8rem; border-radius: var(--radius); }
 .provider { padding: .2rem .65rem; border-radius: 999px; font-size: .85rem; font-weight: 650; }
 .notice.error { background: var(--error-surface); color: var(--error); }
+.danger, .danger:hover { color: var(--error); border-color: light-dark(#c98a92, #8a4b55); }
+.danger:hover { background: var(--error-surface); }
+.record-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: .6rem; }
 .conversation { margin-block: .8rem .65rem; }
 .conversation .button { max-width: 100%; overflow-wrap: anywhere; }
 .composer { margin-block-start: 1rem; }
@@ -342,6 +346,7 @@ progress { width: 100%; accent-color: var(--accent); }
 .day-chips label:has(:checked) { border-color: var(--accent); background: var(--brand-fill); color: white; }
 .day-chips label:has(:focus-visible) { outline: 3px solid var(--focus); outline-offset: 2px; }
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+button.visually-hidden { min-height: 0; padding: 0; border: 0; box-shadow: none; }
 .coach-reply { padding: .85rem; border-radius: var(--radius); background: var(--soft); }
 .coach-reply h3 { margin: 0 0 .35rem; font-size: 1rem; }
 .coach-reply .note-body { margin: 0; color: var(--ink); }

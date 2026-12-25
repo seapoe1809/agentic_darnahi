@@ -104,6 +104,17 @@ def find_record(directory, name):
     return Record(path, kind, mime, stat.st_size, stat.st_mtime_ns, name)
 
 
+def forget_indexed_file(directory, name):
+    """Remove a deleted file from the index older versions of Darnahi kept."""
+    index = directory / 'medical_records.db'
+    if index.is_file() and not index.is_symlink():
+        try:
+            with closing(sqlite3.connect(index, timeout=1)) as connection, connection:
+                connection.execute('DELETE FROM files WHERE filename = ?', (name,))
+        except sqlite3.Error:
+            pass
+
+
 def list_records(directory, search=''):
     if not directory.is_dir():
         return []

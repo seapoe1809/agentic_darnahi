@@ -26,6 +26,20 @@
     </form>
   </div>
 </section>
+<section class="panel stack" id="backup" aria-labelledby="backup-title">
+  <h2 id="backup-title">Back up your data</h2>
+  <p>Download one ZIP with your original files, notes, Chartit, and tracker entries. Keep it somewhere safe. A large collection can take a few minutes.</p>
+  <form class="stack" method="post" action="{{ url_for('download_backup') }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <details class="stack">
+      <summary>Protect the ZIP with a password (optional)</summary>
+      <p>Without this password the backup cannot be opened, and Darnahi cannot recover it. Windows needs an app such as 7-Zip to open a protected ZIP.</p>
+      <label>Backup password <input name="backup_password" type="password" autocomplete="new-password" maxlength="128"></label>
+      <label>Same password again <input name="backup_password_again" type="password" autocomplete="new-password" maxlength="128"></label>
+    </details>
+    <button class="primary" type="submit">Download backup</button>
+  </form>
+</section>
 <section class="panel stack">
   <h2>Connect another device</h2>
   <p>Scan this QR code from a device that can reach your home server.</p>

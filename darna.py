@@ -31,6 +31,7 @@ import subprocess
 import tempfile
 import zipfile
 from collections import defaultdict
+from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import replace
 from datetime import date, datetime, timedelta
@@ -54,6 +55,7 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.dialects.sqlite import insert
 
 from ask_intelligence import ATTACHMENT_REFERENCE, attachment_context, read_attachment
+from backup import account_files, write_backup
 from chart_intelligence import TOPICS, chart_topics, demographic_fields, render_chart_facts
 from health_mcp import HealthReadUnavailable, health_reads, make_grant, record_version
 from local_assistant import ModelUnavailable, answer_question, draft_note, explain_excerpts, summarize_specialty, tag_document
@@ -73,7 +75,7 @@ from record_intelligence import (
     readable_dates, relevant_excerpts, search_terms, share_space,
 )
 from records import (
-    MAX_FILE_BYTES, RECORD_TYPES, ScannerUnavailable, document_tags, find_record, list_records,
+    MAX_FILE_BYTES, RECORD_TYPES, ScannerUnavailable, document_tags, find_record, forget_indexed_file, list_records,
     record_type, store_uploads,
 )
 from record_sharing import ARCHIVE_NAME, SHARE_MINUTES, ShareUnavailable, build_archive, start_share
@@ -969,11 +971,15 @@ def ask():
         AssistantSourceVersion.turn_id.in_(turn_ids))}
     attachments = dict(db.session.query(AssistantAttachment.turn_id, AssistantAttachment.name).filter(
         AssistantAttachment.turn_id.in_(turn_ids)).all())
+    directory = account_directory('summary_dir')
+    deleted_files = {source.filename for sources in citations.values() for source in sources
+                     if source.filename and not find_record(directory, source.filename)}
     cited = {turn_id: cited_numbers(replies.get(turn_id, '')) for turn_id in turn_ids}
     return render_template('ask.html', active='ask', turns=recent, replies=replies, cited=cited,
                            cited_positions={turn_id: {number - 1 for number in numbers} for turn_id, numbers in cited.items()},
                            citations=citations, versions=versions, draft=draft, error=error, attachments=attachments,
                            codex_model=codex_model() if codex_enabled() else None,
+                           deleted_files=deleted_files,
                            immunization_turns={turn.id for turn in recent if immunization_question(turn.message)},
                            immunization_enabled=immunization_enabled()), 400 if error else 200
 
@@ -1255,7 +1261,25 @@ def folder_index(relative):
                 files.append((child.name, (Path(relative) / child.name).as_posix(), child.is_dir()))
     parent = Path(relative).parent.as_posix() if relative else ''
     parent = '' if parent == '.' else parent
-    return render_template('folder_index.html', active='records', files=files, folder=path.name if relative else '', parent=parent)
+    return render_template('folder_index.html', active='records', files=files, folder=path.name if relative else '', parent=parent,
+                           deletable=deletable_file)
+
+
+def deletable_file(relative):
+    """Files outside Records can be deleted from the folder list. Records are deleted from their own page."""
+    return Path(relative).parts[0].casefold() not in {'summary', 'ocr_files'}
+
+
+@app.post('/folder/<path:relative>/delete')
+@login_required
+def delete_account_file(relative):
+    path = account_entry(account_directory(), relative)
+    if not deletable_file(relative) or not path.is_file():
+        abort(404)
+    path.unlink()
+    flash('File deleted.')
+    parent = Path(relative).parent.as_posix()
+    return redirect(url_for('folder_index', relative='' if parent == '.' else parent), code=303)
 
 
 @app.get('/<path:filename>')
@@ -1448,6 +1472,19 @@ def view_note(note_id):
     return render_template('note_view.html', active='records', note=note)
 
 
+@app.post('/notes/<int:note_id>/delete')
+@login_required
+def delete_note(note_id):
+    note = note_query().filter_by(id=note_id).first_or_404()
+    PersonalNoteTime.query.filter_by(note_id=note.id).delete()
+    PersonalNoteCategory.query.filter_by(note_id=note.id).delete()
+    db.session.expire(note)
+    db.session.delete(note)
+    db.session.commit()
+    flash('Note deleted.')
+    return redirect(url_for('dicom_files'), code=303)
+
+
 @app.get('/summary/<path:filename>')
 @login_required
 def display_file(filename):
@@ -1497,6 +1534,36 @@ def analyze_record(filename):
     db.session.commit()
     flash('Darnahi will read this file shortly.')
     return redirect(url_for('display_file', filename=filename), code=303)
+
+
+@app.post('/summary/<path:filename>/delete')
+@login_required
+def delete_record(filename):
+    """Delete a record, its second copy, everything read from it, and the links to it."""
+    directory = account_directory('summary_dir')
+    record = find_record(directory, filename)
+    if not record:
+        abort(404)
+    mirror = account_directory('ocr_files')
+    try:
+        unlink_chart_attachment(directory, record.name)
+        for root in (mirror, directory):
+            if copy := find_record(root, record.name):
+                copy.path.unlink(missing_ok=True)
+                for folder in copy.path.parents:
+                    if folder == root or any(folder.iterdir()):
+                        break
+                    folder.rmdir()
+    except (OSError, ValueError):
+        flash('The file could not be deleted. Ask your server administrator to check storage and permissions.')
+        return redirect(url_for('display_file', filename=filename), code=303)
+    for table in (AnalysisJob, RecordAnalysis, RecordVectors):
+        table.query.filter_by(user_id=current_user.id, filename=record.name).delete()
+    Immunization.query.filter_by(user_id=current_user.id, attachment=record.name).update({'attachment': None})
+    db.session.commit()
+    forget_indexed_file(directory, record.name)
+    flash('File deleted.')
+    return redirect(url_for('dicom_files'), code=303)
 
 
 def enqueue_analysis(user_id, record):
@@ -1823,6 +1890,13 @@ def add_medication_row(nodes, raw_index):
     nodes.insert(index + 1, duplicate)
 
 
+def remove_medication_row(nodes, raw_index):
+    if (not raw_index.isdecimal() or int(raw_index) >= len(nodes) or
+            nodes[int(raw_index)].get('linkId') != '/medications'):
+        raise ValueError('Choose a medication to remove.')
+    del nodes[int(raw_index)]
+
+
 def write_chart(directory, data):
     directory.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(mode='w', dir=directory, prefix='.chart-', delete=False) as temporary:
@@ -1876,11 +1950,39 @@ def queue_health_files(user_id, directory, names):
             enqueue_analysis(user_id, record)
 
 
+@contextmanager
+def chart_lock(directory):
+    import fcntl
+
+    directory.mkdir(parents=True, exist_ok=True)
+    with (directory / '.chart.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def unlink_chart_attachment(directory, name):
+    """Drop a deleted file from the attachments listed in Chartit."""
+    path = directory / 'chart.json'
+    if not path.is_file():
+        return
+    with chart_lock(directory):
+        try:
+            data = json.loads(path.read_bytes())
+        except ValueError:
+            return  # An unreadable chart must not stop a file from being deleted.
+        history = data.get('darnahiHistory') if isinstance(data, dict) else None
+        changed = False
+        for section in history.values() if isinstance(history, dict) else ():
+            if name in (section.get('attachments') or ()):
+                section['attachments'] = [item for item in section['attachments'] if item != name]
+                changed = True
+        if changed:
+            write_chart(directory, data)
+
+
 @app.route('/chart', methods=['GET', 'POST'])
 @login_required
 def chart():
-    import fcntl
-
     directory = account_directory('summary_dir')
     path = account_entry(directory, 'chart.json')
     editing = request.method == 'POST' or request.args.get('edit') == '1'
@@ -1898,14 +2000,13 @@ def chart():
         return render_template('chart.html', active='home', error='The chart could not be opened. Ask your server administrator to check the file.'), 422
 
     row = request.form.get('add_medication')
+    removed, detached = request.form.get('remove_medication'), request.form.get('remove_attachment')
     error, status = None, 200
     if request.method == 'POST':
         published = []
         mirror = account_directory('ocr_files')
         try:
-            directory.mkdir(parents=True, exist_ok=True)
-            with (directory / '.chart.lock').open('a') as lock:
-                fcntl.flock(lock, fcntl.LOCK_EX)
+            with chart_lock(directory):
                 current = path.read_bytes() if path.is_file() else b''
                 if request.form.get('chart_revision') != revision or current != contents:
                     error, status = 'The chart changed while you were editing. Review the current values and make your changes again.', 409
@@ -1924,6 +2025,8 @@ def chart():
                         })
                     elif row:
                         add_medication_row(data['items'], row)
+                    if removed is not None:
+                        remove_medication_row(data['items'], removed)
                     for key in CHART_HISTORY:
                         text = request.form.get(f'history_{key}', '').strip()
                         if len(text) > 5000:
@@ -1933,7 +2036,8 @@ def chart():
                         files = [file for file in request.files.getlist(f'attachment_{key}') if file.filename]
                         names = health_attachments(files, directory, mirror)
                         published.extend(names)
-                        section['attachments'] = list(dict.fromkeys([*section['attachments'], *names]))
+                        section['attachments'] = [name for name in dict.fromkeys([*section['attachments'], *names])
+                                                  if detached != f'{key}:{name}']
                     write_chart(directory, data)
         except ScannerUnavailable:
             error, status = 'The upload scanner is unavailable. Your chart was not saved.', 503
@@ -1946,8 +2050,13 @@ def chart():
         else:
             queue_health_files(current_user.id, directory, published)
             db.session.commit()
-            flash('Medication row added. Enter the details and save the chart.' if row else 'Chart saved.')
-            return redirect(url_for('chart', edit=1, _anchor='chart-medications') if row else url_for('chart'), code=303)
+            flash('Medication row added. Enter the details and save the chart.' if row else
+                  'Medication removed. Your other changes were saved.' if removed is not None else
+                  'Attachment removed from Chartit. The file is still in Records.' if detached else 'Chart saved.')
+            if detached:
+                return redirect(url_for('chart', edit=1, _anchor='history-' + detached.partition(':')[0]), code=303)
+            return redirect(url_for('chart', edit=1, _anchor='chart-medications') if row or removed is not None
+                            else url_for('chart'), code=303)
     return render_template('chart.html', active='home', chart_data=data, chart_revision=revision,
                            chart_choices=chart_choices, history_labels=CHART_HISTORY, history=history,
                            editing=editing, error=error), status
@@ -1973,6 +2082,67 @@ def custom_static(filename):
     if not path.is_file():
         abort(404)
     return send_file(path, mimetype='application/json')
+
+
+# Every table with a user_id is either in the backup or named in BACKUP_SKIPS.
+BACKUP_TABLES = {
+    'measurement': 'Weight, blood pressure and glucose', 'measurement_setting': 'Measurement settings',
+    'glucose_profile': 'Glucose settings', 'ibs_entry': 'IBS', 'anxiety_entry': 'Anxiety distress ratings',
+    'gad7_result': 'Anxiety GAD-7', 'strep_check': 'Strep checks', 'strep_log': 'Sore-throat diary',
+    'immunization': 'Immunizations and wellness', 'wellness_profile': 'Wellness profile',
+    'apple_health_metric': 'Apple Health measures', 'apple_health_day': 'Apple Health by day',
+    'apple_health_sleep': 'Apple Health sleep', 'apple_health_workout': 'Apple Health workouts',
+    'fitbit_metric': 'Fitbit measures', 'fitbit_day': 'Fitbit by day', 'fitbit_intraday': 'Fitbit through the day',
+    'fitbit_sleep': 'Fitbit sleep', 'fitbit_exercise': 'Fitbit exercise',
+}
+BACKUP_SKIPS = {'account_login', 'assistant_turn', 'assistant_memory', 'record_analysis', 'record_vectors', 'analysis_job',
+                'personal_note', 'specialty_access', 'enabled_module', 'ollama_preference', 'codex_preference',
+                'apple_health_import', 'fitbit_import'}
+
+
+def backup_tables(user_id):
+    for name, title in BACKUP_TABLES.items():
+        table = db.metadata.tables[name]
+        columns = [column for column in table.columns if column.name not in {'id', 'user_id'}]
+        query = db.select(*columns).where(table.c.user_id == user_id)
+        if name == 'immunization':
+            detail = WellnessEntryDetail.__table__
+            columns.append(detail.c.kind)
+            query = db.select(*columns).select_from(table.outerjoin(detail, detail.c.entry_id == table.c.id)).where(
+                table.c.user_id == user_id)
+        yield title, [column.name for column in columns], [tuple(row) for row in db.session.execute(query)]
+
+
+@app.post('/settings/backup')
+@login_required
+def download_backup():
+    password = request.form.get('backup_password', '')
+    if password != request.form.get('backup_password_again', '') or len(password.encode()) > 128:
+        flash('The two backup passwords do not match. Enter the same one twice, up to 128 bytes, or leave both empty.')
+        return redirect(url_for('settings', _anchor='backup'), code=303)
+    folder = account_directory()
+    needed = sum(path.stat().st_size for path, _ in account_files(folder)) + 50 * 1024 * 1024
+    if needed > shutil.disk_usage(app.instance_path).free:
+        flash('This server does not have enough free space to prepare the backup.')
+        return redirect(url_for('settings', _anchor='backup'), code=303)
+    notes = [(note.id, note.title, note.recorded_at, NOTE_CATEGORIES.get(category, 'General'), note.body)
+             for note, category in db.session.query(PersonalNote, PersonalNoteCategory.category).outerjoin(
+                 PersonalNoteCategory, PersonalNoteCategory.note_id == PersonalNote.id).filter(
+                 PersonalNote.user_id == current_user.id).order_by(PersonalNote.date)]
+    # The temporary file has no name on disk and disappears when the download ends.
+    stream = tempfile.TemporaryFile(dir=app.instance_path)
+    try:
+        write_backup(stream, folder, notes, backup_tables(current_user.id), password)
+        size = stream.tell()
+        stream.seek(0)
+        response = send_file(stream, as_attachment=True, mimetype='application/zip',
+                             download_name=f'darnahi-backup-{date.today().isoformat()}.zip')
+        response.content_length = size
+        return response
+    except OSError:
+        stream.close()
+        flash('The backup could not be prepared. Ask your server administrator to check storage and permissions.')
+        return redirect(url_for('settings', _anchor='backup'), code=303)
 
 
 @app.get('/connect_nc')
@@ -2319,6 +2489,13 @@ def immunization_tracker(entry_id=None):
             db.session.commit()
             flash('Tracker disabled. Your entries are saved.')
             return redirect(url_for('home'), code=303)
+        if action == 'delete' and entry is not None:
+            WellnessEntryDetail.query.filter_by(entry_id=entry.id).delete()
+            db.session.expire(entry)
+            db.session.delete(entry)
+            db.session.commit()
+            flash('Entry deleted. Any linked file is still in Records.')
+            return redirect(url_for('immunization_tracker'), code=303)
         if action in (None, 'save', 'done'):
             values = {field: request.form.get(field, values[field] if field == 'kind' else '').strip() for field in values}
             try:

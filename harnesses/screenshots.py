@@ -160,7 +160,8 @@ def capture(instance, out):
                 ('record-search-mobile', '/summary/?search=amoxicillin', '.search'),
                 ('handwriting-mobile', '/summary/handwritten_prescription.jpg', '.section'),
                 ('note-mobile', '/notes/new', None), ('wellness-mobile', '/modules/immunization', None),
-                ('settings-mobile', '/settings', None)):
+                ('settings-mobile', '/settings', None), ('backup-mobile', '/settings', '#backup'),
+                ('record-delete-mobile', '/summary/chest_xray_report_2026-10-28.txt', '.text-preview')):
             shot(phone, name, path, top)
 
         phone.goto(instance.base + '/notes/new')

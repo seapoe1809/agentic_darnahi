@@ -17,6 +17,7 @@
     <legend>{{ label if node.get('linkId') != '/medications' else 'Medication details' }}</legend>
     {% set fields %}{% for child in children %}{{ field_view(child, field ~ '-' ~ loop.index0) }}{% endfor %}{% endset %}
     {% if fields | trim %}{{ fields }}{% else %}<p>Nothing recorded yet.</p>{% endif %}
+    {% if editing and node.get('linkId') == '/medications' %}<button class="danger" type="submit" name="remove_medication" value="{{ field }}" formnovalidate data-confirm="Remove this medication from Chartit? Your other changes will be saved.">Remove medication</button>{% endif %}
   </fieldset>
   {% elif not editing %}
   {% set value = node.get('value') %}
@@ -54,6 +55,8 @@
 <form method="post" class="stack chart-fields" enctype="multipart/form-data">
   <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
   <input type="hidden" name="chart_revision" value="{{ chart_revision }}">
+  {# Pressing Enter uses the first button in the form, so that must be Save, not Add or Remove. #}
+  <button type="submit" class="visually-hidden" tabindex="-1" aria-hidden="true">Save chart</button>
 {% else %}
 <div class="stack chart-fields">
 {% endif %}
@@ -89,7 +92,10 @@
     <p>Nothing recorded yet.</p>
     {% endif %}
     {% for filename in section.get('attachments', []) %}
-    <a class="text-link" href="{{ url_for('display_file', filename=filename) }}">{{ filename }}</a>
+    <div class="actions">
+      <a class="text-link" href="{{ url_for('display_file', filename=filename) }}">{{ filename }}</a>
+      {% if editing %}<button class="danger" type="submit" name="remove_attachment" value="{{ key }}:{{ filename }}" formnovalidate aria-label="Remove {{ filename }} from Chartit" data-confirm="Remove this attachment from Chartit? The file stays in Records, and your other changes will be saved.">Remove</button>{% endif %}
+    </div>
     {% endfor %}
     {% if key == 'immunization' %}<a class="text-link" href="{{ url_for('immunization_tracker') }}">Wellness tracker</a>{% endif %}
   </section>

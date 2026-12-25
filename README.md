@@ -25,6 +25,7 @@ All screenshots use synthetic records.
 - **Read on your server:** Poppler extracts PDF text, Tesseract reads scans, and MedGemma 2 helps with handwriting. Each file gets a short summary, a document date, a type, and topics. Summaries are written by AI, so check the original.
 - **Search inside files:** search finds words in PDFs, scans, handwriting, and your notes.
 - **Read new files:** picks up files that have not been read yet, such as ones you copied into the folder yourself.
+- **Delete a file** from its page. This also removes everything Darnahi read from it and any link to it in Chartit or the Wellness tracker. Darnahi asks first, because it cannot be undone.
 - **Limits:** 25 MB per file and 128 MB per upload.
 
 ## Ask Darnabot
@@ -68,7 +69,7 @@ Lookups run in a separate local process that can only read the signed-in account
 
 - Log symptoms, measurements, or questions for your next visit, with a date, time, and category.
 - **Draft with Darnabot** turns your words into a visit-style (SOAP) note with a tentative assessment and plan. It can include your history and medications from Chartit.
-- Nothing is saved until you review it.
+- Nothing is saved until you review it. You can edit or delete a note at any time.
 
 ## Chartit
 
@@ -78,6 +79,7 @@ Lookups run in a separate local process that can only read the signed-in account
 
 - Keep your date of birth, medications, and medical, surgical, and other history in one place, with PDFs or pictures attached.
 - Darnabot, note drafts, and the Wellness tracker use what you enter here.
+- **Edit chart** also lets you remove a medication or an attached file. A removed attachment stays in Records.
 - If the chart changed on another device while you were editing, Darnahi asks you to review it instead of overwriting it.
 
 ## Specialty agents
@@ -173,6 +175,7 @@ Import a Google Takeout zip for step heatmaps, sleep patterns, and heart rate. B
 - **ADMIN** creates separate accounts for other people. Accounts cannot see each other's records.
 - Usernames ignore capital letters. Changing a password signs out your other devices.
 - Choose light, dark, or system appearance, and scan the QR code to connect a phone on the same network.
+- **Back up your data** downloads your files, notes, Chartit, and tracker entries as one ZIP. See [Data and backups](#data-and-backups).
 - AI model choices are under **Advanced: Darnabot's AI**. Most people can leave them alone.
 
 ## Install and run
@@ -209,6 +212,22 @@ The Compose stack downloads the same models into a persistent Ollama volume. Dow
 
 ## Data and backups
 
+### Download a backup
+
+| Backup in Settings | Delete a file |
+| --- | --- |
+| ![Download backup, with an optional password](screenshots/backup-mobile.png) | ![Delete file button under a report](screenshots/record-delete-mobile.png) |
+
+**Settings > Back up your data** (or **Back up** on the Records page) downloads one ZIP for your account:
+
+- your original files, exactly as you added them
+- your notes as text files, and Chartit as text and JSON
+- tracker entries as CSV files that open in any spreadsheet app, including imported Apple Health and Fitbit data
+
+You can protect the ZIP with a password. Darnahi cannot recover that password. Passwords, Darnabot conversations, and AI summaries are not included. There is no one-step restore: add the files again in Records if you need them back.
+
+### Back up the whole server
+
 Native installs write private data to `data/`. Set `DARNAHI_DATA_DIR` to choose a different directory. Docker uses the named `darnahi-data` volume. Back up the records directory and the instance directory together. Setup generates the session key and creates the account database on the target machine.
 
 If native setup created a private ClamAV database, refresh its definitions with `freshclam --config-file data/clamav/freshclam.conf --datadir data/clamav`. If setup found an existing system database, continue using the operating system’s ClamAV updater.
@@ -222,6 +241,10 @@ python3 setupapp.py --verify
 ```
 
 On macOS, use `./mac/install.sh --verify`. The harnesses cover chat, document tagging, embeddings, record-backed answers, Chartit context, SOAP drafts, memory, PDFs, and vision. The full end-to-end harness also checks that ClamAV accepts a clean synthetic upload. Docker commands for running the harnesses separately are in the [Docker instructions](docker/README.md).
+
+### macOS and Windows installers
+
+`.github/workflows/install.yml` runs `mac/install.sh` and `windows/install.ps1` on fresh GitHub machines, answers their questions, and then uses the app: sign-in, every module, a virus-checked upload, search, backup, and delete. It leaves out the AI models, and on Windows it uses Docker Engine in WSL 2 in place of Docker Desktop. You can start it from the **Actions** tab. `harnesses/install_check.py` does the work and refuses to run where Darnahi already holds data.
 
 ### Full app check with synthetic records
 

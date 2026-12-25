@@ -57,7 +57,11 @@ def install_system(with_models):
             formulas.append('clamav')
         if need_ollama:
             formulas.append('ollama')
-        run('brew', 'install', *formulas)
+        if platform.machine() == 'x86_64' and 'clamav' in formulas:
+            print('Homebrew builds ClamAV from source on Intel Macs, which can take hours. '
+                  'Press Ctrl+C to stop and use Docker instead (see mac/README.md).', flush=True)
+        # The question above already covered this install, so Homebrew does not need to ask again.
+        run('brew', 'install', *formulas, env={**os.environ, 'HOMEBREW_NO_ASK': '1'})
     elif platform.system() == 'Linux':
         if missing:
             if not shutil.which('apt-get'):
@@ -129,25 +133,34 @@ def initialize_admin():
     print('The ADMIN account is ready.', flush=True)
 
 
+def system_definitions():
+    """clamscan adds the definitions' version after a slash when it finds them in its own folder."""
+    result = subprocess.run(['clamscan', '--version'], capture_output=True, text=True)
+    return result.returncode == 0 and '/' in result.stdout
+
+
 def configure_scanner(data):
     if os.environ.get('DARNAHI_UPLOAD_SCANNER') or os.environ.get('DARNAHI_CLAMAV_DATABASE'):
         return
     database = data / 'clamav'
-    existing = subprocess.run(['clamscan', '--version'], capture_output=True, text=True)
-    if existing.returncode == 0 and '/' in existing.stdout:
+    if system_definitions():
         return
     database.mkdir(exist_ok=True, mode=0o700)
     os.environ['DARNAHI_CLAMAV_DATABASE'] = str(database)
     if any(database.glob('daily.c[lv]d')):
         return
     config = database / 'freshclam.conf'
-    config.write_text(f'DatabaseOwner {getpass.getuser()}\nDatabaseMirror database.clamav.net\n')
+    config.write_text(f'DatabaseOwner {getpass.getuser()}\nDatabaseDirectory "{database}"\n'
+                      'DatabaseMirror database.clamav.net\n')
     print('Downloading ClamAV definitions.', flush=True)
     try:
         run('freshclam', '--config-file', str(config), '--datadir', str(database), timeout=300)
     except (OSError, subprocess.SubprocessError):
         print('ClamAV definitions are unavailable. Uploads require definitions. '
               'Retry setup later or check the ClamAV download endpoint.', file=sys.stderr)
+    if not any(database.glob('daily.c[lv]d')) and system_definitions():
+        # Homebrew's freshclam can save to its own folder instead, where clamscan finds them by itself.
+        del os.environ['DARNAHI_CLAMAV_DATABASE']
 
 
 def ollama_tags():

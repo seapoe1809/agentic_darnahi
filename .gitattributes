@@ -1,0 +1,4 @@
+# Scripts and container files must keep Unix line endings when Git for Windows checks them out.
+*.sh text eol=lf
+docker/* text eol=lf
+harnesses/samples/** -text

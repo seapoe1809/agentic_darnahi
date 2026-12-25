@@ -47,4 +47,8 @@
 {% elif record.kind != 'PDF' %}
   <p>Download the original to open this file.</p>
 {% endif %}
+<form class="section" method="post" action="{{ url_for('delete_record', filename=record.name) }}">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <button class="danger" type="submit" data-confirm="Delete {{ base }} and everything Darnahi read from it? This cannot be undone.">Delete file</button>
+</form>
 {% endblock %}

@@ -1,0 +1,66 @@
+name: macOS and Windows installers
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['mac/**', 'windows/**', 'docker/**', 'setupapp.py', 'requirements.txt', '.github/workflows/install.yml']
+  pull_request:
+    paths: ['mac/**', 'windows/**', 'docker/**', 'setupapp.py', 'requirements.txt', '.github/workflows/install.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    runs-on: macos-latest  # Apple silicon. On Intel, Homebrew builds ClamAV from source for hours.
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare the test driver
+        run: |
+          python3 -m venv "$RUNNER_TEMP/driver"
+          "$RUNNER_TEMP/driver/bin/pip" install -q httpx
+      - name: Install, start and use Darnahi
+        # The 6.6 GB medical model does not fit in a hosted Mac's memory, so models are left out here.
+        run: '"$RUNNER_TEMP/driver/bin/python" harnesses/install_check.py -- ./mac/install.sh --skip-models'
+
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Start a Linux Docker engine in WSL 2
+        # Stands in for Docker Desktop, which cannot be installed on hosted runners.
+        shell: powershell
+        run: |
+          wsl --install -d Ubuntu-24.04 --no-launch
+          wsl -d Ubuntu-24.04 -u root -- bash -c "curl -fsSL https://get.docker.com | sh"
+          wsl -d Ubuntu-24.04 -u root -- bash -c "mkdir -p /etc/systemd/system/docker.service.d && printf '[Service]\nExecStart=\nExecStart=/usr/bin/dockerd -H fd:// -H tcp://127.0.0.1:2375\n' > /etc/systemd/system/docker.service.d/tcp.conf && systemctl daemon-reload && systemctl restart docker"
+          Start-Process wsl -ArgumentList '-d Ubuntu-24.04 -u root -- sleep infinity' -WindowStyle Hidden
+          "DOCKER_HOST=tcp://127.0.0.1:2375" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+          $env:DOCKER_HOST = 'tcp://127.0.0.1:2375'
+          foreach ($try in 1..30) { docker version --format '{{.Server.Os}} {{.Server.Version}}'; if ($LASTEXITCODE -eq 0) { break }; Start-Sleep 2 }
+          if ($LASTEXITCODE -ne 0) { wsl -d Ubuntu-24.04 -u root -- journalctl -u docker --no-pager -n 30; exit 1 }
+          docker compose version
+      - name: Stand in for the model downloads
+        # Same name and commands as the real image, so the installer runs unchanged without 8 GB of models.
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/ollama"
+          printf 'FROM busybox\nRUN printf "#!/bin/sh\\nexit 0\\n" > /bin/ollama && chmod +x /bin/ollama\nCMD ["sleep", "infinity"]\n' > "$RUNNER_TEMP/ollama/Dockerfile"
+          docker build -t ollama/ollama:latest "$RUNNER_TEMP/ollama"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install, start and use Darnahi
+        shell: powershell
+        run: |
+          pip install -q httpx pywinpty
+          python harnesses/install_check.py -- powershell -ExecutionPolicy Bypass -File windows/install.ps1
+      - name: Container logs
+        if: always()
+        shell: bash
+        env:
+          DARNAHI_LAN_IP: 127.0.0.1
+        run: docker compose -f docker/compose.yaml logs --tail 60 || true

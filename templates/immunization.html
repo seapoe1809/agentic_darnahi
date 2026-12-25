@@ -95,6 +95,10 @@
       <div class="actions">
         {% if row.attachment in attachments %}<a class="button" href="{{ url_for('display_file', filename=row.attachment) }}">Open linked record</a>{% endif %}
         <a class="button" href="{{ url_for('immunization_tracker', entry_id=row.id) }}">{{ 'Edit wellness report' if row.kind == 'wellness' else 'Edit immunization' }}</a>
+        <form method="post" action="{{ url_for('immunization_tracker', entry_id=row.id) }}">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <button class="danger" type="submit" name="action" value="delete" aria-label="Delete {{ row.vaccine }} from {{ row.given.isoformat() }}" data-confirm="Delete this entry? This cannot be undone.">Delete</button>
+        </form>
       </div>
     </li>
     {% endfor %}

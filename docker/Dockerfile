@@ -15,7 +15,8 @@ WORKDIR /app
 COPY requirements.txt ./
 RUN python -m pip install --no-cache-dir -r requirements.txt
 COPY . .
-RUN chmod +x docker/entrypoint.sh
+# A copy made on Windows can have Windows line endings, which stop the script from starting.
+RUN sed -i 's/\r$//' docker/entrypoint.sh docker/freshclam.conf && chmod +x docker/entrypoint.sh
 USER darnahi
 EXPOSE 3001
 ENTRYPOINT ["/app/docker/entrypoint.sh"]

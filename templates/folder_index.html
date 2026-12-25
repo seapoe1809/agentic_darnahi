@@ -6,7 +6,14 @@
 {% if files %}
 <ul class="record-list">
   {% for name, path, is_dir in files %}
-  <li><a class="record" href="{{ url_for('folder_index', relative=path) }}"><strong>{{ name }}</strong><span>{{ 'Folder' if is_dir else 'Download' }}</span></a></li>
+  <li{% if not is_dir and deletable(path) %} class="record-row"{% endif %}><a class="record" href="{{ url_for('folder_index', relative=path) }}"><strong>{{ name }}</strong><span>{{ 'Folder' if is_dir else 'Download' }}</span></a>
+    {% if not is_dir and deletable(path) %}
+    <form method="post" action="{{ url_for('delete_account_file', relative=path) }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <button class="danger" type="submit" aria-label="Delete {{ name }}" data-confirm="Delete {{ name }}? This cannot be undone.">Delete</button>
+    </form>
+    {% endif %}
+  </li>
   {% endfor %}
 </ul>
 {% else %}<p class="panel">This folder is empty.</p>{% endif %}

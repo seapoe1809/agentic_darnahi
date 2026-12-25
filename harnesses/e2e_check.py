@@ -1002,6 +1002,118 @@ def check_all(instance, report, args):
         assert '81' in answer and extra.name in sources, f'The new file was not used: {answer[:200]!r} {sources}'
     report.run('records: analyze again and read new files', reread)
 
+    def delete_items():
+        def store():
+            return instance.root / 'records' / 'Health_files'
+        note = instance.query("SELECT COUNT(*) FROM personal_note")[0][0]
+        made = admin.post('/notes/new', data={'title': 'Delete me', 'body': 'Synthetic.', 'date': '2026-12-01', 'time': '10:00',
+                                              'category': 'general', 'action': 'save'})
+        path = made.headers['location']
+        assert 'data-confirm' in admin.client.get(path).text, 'Deleting a note does not ask first.'
+        assert second.post(f'{path}/delete', page='/settings').status_code == 404, 'Another account could delete a note.'
+        assert admin.client.post(f'{path}/delete').status_code == 400, 'A note was deleted without a CSRF token.'
+        assert admin.post(f'{path}/delete', page=path).status_code == 303
+        assert instance.query('SELECT COUNT(*) FROM personal_note')[0][0] == note, 'The note is still stored.'
+        for child in ('personal_note_time', 'personal_note_category'):
+            assert not instance.query(f'SELECT 1 FROM {child} WHERE note_id NOT IN (SELECT id FROM personal_note)'), f'{child} kept a row.'
+
+        name = 'folder_a/delete_me.pdf'
+        content = (SAMPLES / 'lab_results_2026-11-03.pdf').read_bytes()
+        sent = admin.post('/upload', data={'Type': 'HL_File'}, files=[('Directory', (name, content))])
+        assert sent.status_code == 303, f'Uploading into a folder returned {sent.status_code}.'
+        wait_for_analysis(instance, [name], 300)
+        admin.post('/execute_script', data={'module': 'Immunization_Tracker'}, page='/install?app_name_file=Immunization_Tracker')
+        linked = admin.post('/modules/immunization', data={'vaccine': 'Delete test', 'given': '2026-10-01', 'kind': 'wellness', 'attachment': name})
+        assert linked.status_code == 303, f'Linking a record returned {linked.status_code}.'
+        chart = store() / 'summary' / 'chart.json'
+        data = json.loads(chart.read_text())
+        data['darnahiHistory']['other'] = {'text': 'kept', 'attachments': [name, 'lab_results_2026-11-03.pdf']}
+        chart.write_text(json.dumps(data))
+        assert second.post(f'/summary/{name}/delete', page='/settings').status_code == 404, 'Another account could delete a record.'
+        assert admin.post(f'/summary/{name}/delete', page=f'/summary/{name}').status_code == 303
+        assert not list(store().rglob('delete_me*')) and not (store() / 'summary' / 'folder_a').exists(), 'A copy of the file was left behind.'
+        for table in ('record_analysis', 'record_vectors', 'analysis_job'):
+            assert not instance.query(f'SELECT 1 FROM {table} WHERE filename = ?', name), f'{table} still holds the deleted file.'
+        assert json.loads(chart.read_text())['darnahiHistory']['other'] == {'text': 'kept', 'attachments': ['lab_results_2026-11-03.pdf']}
+        entry, attachment = instance.query("SELECT id, attachment FROM immunization WHERE vaccine = 'Delete test'")[0]
+        assert attachment is None, 'Wellness still points at the deleted file.'
+        assert admin.client.get('/summary/lab_results_2026-11-03.pdf').status_code == 200, 'An unrelated record disappeared.'
+        assert admin.post('/summary/chart.json/delete', page='/settings').status_code == 404, 'The chart file could be deleted as a record.'
+        assert admin.post(f'/modules/immunization/{entry}/edit', data={'action': 'delete'}, page='/modules/immunization').status_code == 303
+        assert not instance.query('SELECT 1 FROM wellness_entry_detail WHERE entry_id = ?', entry), 'Wellness details were kept.'
+
+        sent = admin.post('/upload', data={'Type': 'Other'}, files=[('File', ('other_delete.txt', b'Synthetic.'))])
+        assert sent.status_code == 303 and (store() / 'other_delete.txt').is_file()
+        assert admin.post('/folder/summary/chart.json/delete', page='/settings').status_code == 404, 'The chart could be deleted from the folder list.'
+        assert admin.post('/folder/..%2F..%2Finstance%2Fusers.db/delete', page='/settings').status_code == 404, 'A path outside the account was accepted.'
+        assert admin.post('/folder/other_delete.txt/delete', page='/folder').status_code == 303
+        assert not (store() / 'other_delete.txt').exists(), 'The other file was kept.'
+    report.run('delete: notes, records, Wellness entries and other files', delete_items)
+
+    def delete_medication():
+        page = admin.client.get('/chart?edit=1').text
+        rows = re.findall(r'name="remove_medication" value="(\d+)"', page)
+        assert rows, 'Chartit has no Remove medication button.'
+        first = re.search(r'<form method="post" class="stack chart-fields".*?<button[^>]*>([^<]*)<', page, re.S).group(1)
+        assert first == 'Save chart', f'Pressing Enter in Chartit would run {first!r}.'
+        before = json.loads((instance.root / 'records/Health_files/summary/chart.json').read_text())
+        fields = {'chart_revision': re.search(r'name="chart_revision" value="([^"]*)"', page).group(1),
+                  **{f'history_{key}': (before['darnahiHistory'].get(key) or {}).get('text', '') for key in ('past', 'surgical', 'other', 'immunization')}}
+        assert admin.post('/chart', data={**fields, 'remove_medication': '99'}, page='/chart?edit=1').status_code == 400
+        assert admin.post('/chart', data={**fields, 'remove_medication': rows[0]}, page='/chart?edit=1').status_code == 303
+        after = json.loads((instance.root / 'records/Health_files/summary/chart.json').read_text())
+        assert len(after['items']) == len(before['items']) - 1, 'The medication row was not removed.'
+        assert after['darnahiHistory'] == before['darnahiHistory'], 'Removing a medication changed the history.'
+        fields['chart_revision'] = re.search(r'name="chart_revision" value="([^"]*)"', admin.client.get('/chart?edit=1').text).group(1)
+        assert admin.post('/chart', data={**fields, 'remove_attachment': 'other:lab_results_2026-11-03.pdf'}, page='/chart?edit=1').status_code == 303
+        assert not json.loads((instance.root / 'records/Health_files/summary/chart.json').read_text())['darnahiHistory']['other']['attachments']
+        assert admin.client.get('/summary/lab_results_2026-11-03.pdf').status_code == 200, 'Removing an attachment deleted the record.'
+    report.run('delete: a medication and an attachment in Chartit', delete_medication)
+
+    def backup():
+        import csv
+        import io
+        import pyzipper
+        import darna
+        with_owner = {table.name for table in darna.db.metadata.sorted_tables if 'user_id' in table.columns}
+        unlisted = with_owner - set(darna.BACKUP_TABLES) - darna.BACKUP_SKIPS
+        assert not unlisted, f'These tables are neither backed up nor skipped on purpose: {unlisted}'
+        folder = instance.root / 'records' / 'Health_files'
+        admin.post('/execute_script', data={'module': 'Weight_Tracker'}, page='/install?app_name_file=Weight_Tracker')
+        admin.post('/modules/measurements?kind=bp', data={'action': 'add', 'taken': '2026-12-01T08:00', 'value': 131, 'value2': 83})
+        for password in ('', 'Backup pässword 1'):
+            sent = admin.post('/settings/backup', page='/settings', data={'backup_password': password, 'backup_password_again': password})
+            assert sent.status_code == 200 and sent.headers['content-type'] == 'application/zip', f'Backup returned {sent.status_code}.'
+            bundle = pyzipper.AESZipFile(io.BytesIO(sent.content))
+            if password:
+                try:
+                    bundle.read('Contents.txt')
+                    raise AssertionError('The protected backup opened without its password.')
+                except RuntimeError:
+                    bundle.setpassword(password.encode())
+            assert bundle.testzip() is None, 'The backup ZIP is damaged.'
+            names = set(bundle.namelist())
+            originals = [p for p in (folder / 'summary').rglob('*') if p.is_file() and not any(
+                part.startswith('.') for part in p.relative_to(folder).parts) and p.name != 'chart.json']
+            for path in originals:
+                entry = 'Records/' + path.relative_to(folder / 'summary').as_posix()
+                assert bundle.read(entry) == path.read_bytes(), f'{entry} differs from the original.'
+            assert len([n for n in names if n.startswith('Records/')]) == len(originals), 'Records are missing or listed twice.'
+            assert bundle.read('Chartit/chart.json') == (folder / 'summary/chart.json').read_bytes() and 'Chartit/chart.txt' in names
+            notes = [n for n in names if n.startswith('Notes/')]
+            assert len(notes) == instance.query("SELECT COUNT(*) FROM personal_note JOIN user ON user.id = user_id WHERE username = 'ADMIN'")[0][0]
+            readings = list(csv.DictReader(io.StringIO(bundle.read('Trackers/Weight, blood pressure and glucose.csv').decode('utf-8-sig'))))
+            assert any(row['value'] == '131.0' and row['value2'] == '83.0' for row in readings), readings[:3]
+            assert not any('users.db' in n or 'session.key' in n for n in names), 'The backup holds server secrets.'
+        other = second.post('/settings/backup', page='/settings')
+        assert not [n for n in pyzipper.AESZipFile(io.BytesIO(other.content)).namelist() if n.startswith(('Notes/', 'Records/lab'))], \
+            'The second account received ADMIN data.'
+        wrong = admin.post('/settings/backup', page='/settings', data={'backup_password': 'a', 'backup_password_again': 'b'})
+        assert wrong.status_code == 303 and 'do not match' in admin.client.get('/settings').text, 'A mistyped password was accepted.'
+        assert admin.client.post('/settings/backup').status_code == 400, 'A backup started without a CSRF token.'
+        return f'{len(originals)} records, {len(sent.content) if sent else 0} bytes'
+    report.run('backup: everything entered, once, for this account only', backup)
+
     def ask_errors():
         empty = admin.post('/ask', data={'message': ''})
         assert empty.status_code == 400, f'An empty question returned {empty.status_code}.'
@@ -1129,7 +1241,7 @@ def phone_checks(instance, report, args):
                         .filter(e => { const r = e.getBoundingClientRect(), s = getComputedStyle(e);
                                        return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' &&
                                               e.type !== 'hidden' && (r.height < 40 || r.width < 40) &&
-                                              !['checkbox', 'radio'].includes(e.type) && !e.closest('p, li, td'); })
+                                              !['checkbox', 'radio'].includes(e.type) && !e.closest('p, li, td, .visually-hidden'); })
                         .slice(0, 6).map(e => `${e.tagName.toLowerCase()}:${(e.innerText || e.name || e.type || '').trim().slice(0, 24)}(${Math.round(e.getBoundingClientRect().width)}x${Math.round(e.getBoundingClientRect().height)})`);
                     const nav = document.querySelector('nav');
                     const tiny = [...document.querySelectorAll('input, select, textarea')]

@@ -4,6 +4,8 @@
   {% set number = '[' ~ (source.position + 1) ~ '] ' if cited[source.turn_id] else '' %}
   {% if source.filename is none %}
   <li><a class="button" href="{{ url_for('chart') }}">{{ number }}Open Chartit</a></li>
+  {% elif source.filename in deleted_files %}
+  <li>[{{ source.position + 1 }}] {{ source.filename }} (deleted)</li>
   {% elif source.page %}
   <li><a class="button" href="{{ url_for('display_file', filename=source.filename, preview=1, version=versions.get((source.turn_id, source.position)), _anchor='page=' ~ source.page) }}">[{{ source.position + 1 }}] {{ source.filename | e | replace('_', '_<wbr>' | safe) }}, page {{ source.page }}</a></li>
   {% else %}
