@@ -175,7 +175,7 @@ Import a Google Takeout zip for step heatmaps, sleep patterns, and heart rate. B
 - **ADMIN** creates separate accounts for other people. Accounts cannot see each other's records.
 - Usernames ignore capital letters. Changing a password signs out your other devices.
 - Choose light, dark, or system appearance, and scan the QR code to connect a phone on the same network.
-- **Back up your data** downloads your files, notes, Chartit, and tracker entries as one ZIP. See [Data and backups](#data-and-backups).
+- **Back up your data** downloads your files, notes, Chartit, and tracker entries as one ZIP, and **Restore a backup** puts them back. See [Data and backups](#data-and-backups).
 - AI model choices are under **Advanced: Darnabot's AI**. Most people can leave them alone.
 
 ## Install and run
@@ -224,7 +224,21 @@ The Compose stack downloads the same models into a persistent Ollama volume. Dow
 - your notes as text files, and Chartit as text and JSON
 - tracker entries as CSV files that open in any spreadsheet app, including imported Apple Health and Fitbit data
 
-You can protect the ZIP with a password. Darnahi cannot recover that password. Passwords, Darnabot conversations, and AI summaries are not included. There is no one-step restore: add the files again in Records if you need them back.
+You can protect the ZIP with a password. Darnahi cannot recover that password. Passwords, Darnabot conversations, and AI summaries are not included.
+
+### Restore a backup
+
+<img src="screenshots/restore-mobile.png" alt="Restore a backup in Settings" width="360">
+
+**Settings > Restore a backup** puts a backup ZIP back into the account you are signed in to. It works on the same server or a new one.
+
+- Restoring only adds what is missing. Files and entries you already have are not changed or added twice, so it is safe to restore the same ZIP again.
+- If you already have a different file with the same name, yours is kept and the message names it.
+- Your current Chartit is kept unless you tick **Replace my current Chartit**. A copy of the old one is then saved in your account files.
+- Apple Health and Fitbit data is restored only when the account has none, because daily totals from two imports cannot be mixed.
+- Every file goes through the virus scanner, and the whole ZIP is checked first. If anything is damaged or blocked, nothing is restored.
+
+Darnahi then reads the restored records again, so search and Darnabot answers catch up over a few minutes. The ZIP can be up to 8 GB.
 
 ### Back up the whole server
 
@@ -244,7 +258,7 @@ On macOS, use `./mac/install.sh --verify`. The harnesses cover chat, document ta
 
 ### macOS and Windows installers
 
-`.github/workflows/install.yml` runs `mac/install.sh` and `windows/install.ps1` on fresh GitHub machines, answers their questions, and then uses the app: sign-in, every module, a virus-checked upload, search, backup, and delete. It leaves out the AI models, and on Windows it uses Docker Engine in WSL 2 in place of Docker Desktop. You can start it from the **Actions** tab. `harnesses/install_check.py` does the work and refuses to run where Darnahi already holds data.
+`.github/workflows/install.yml` runs `mac/install.sh` and `windows/install.ps1` on fresh GitHub machines, answers their questions, and then uses the app: sign-in, every module, a virus-checked upload, search, backup, delete, and restore. It leaves out the AI models, and on Windows it uses Docker Engine in WSL 2 in place of Docker Desktop. You can start it from the **Actions** tab. `harnesses/install_check.py` does the work and refuses to run where Darnahi already holds data.
 
 ### Full app check with synthetic records
 

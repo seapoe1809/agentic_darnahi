@@ -12,6 +12,7 @@ Exit status: 0 when every required check passes, 1 when any fails. Warnings (ans
 tools) do not fail the run. Writes report.json and report.md to the report directory.
 """
 import argparse
+import html
 import io
 import json
 import os
@@ -1153,6 +1154,188 @@ def check_all(instance, report, args):
         refused = admin.post('/settings/ollama/model', data={'model': 'not-installed:latest'}, page='/settings')
         assert refused.status_code == 303 and not instance.query('SELECT 1 FROM ollama_preference'), 'An unknown model was saved.'
     report.run('settings: theme, server controls and model choice', settings)
+
+    def new_account(name):
+        made = admin.post('/settings/accounts/new', data={'username': name, 'password': f'{name}-password', 'confirm_password': f'{name}-password'})
+        assert made.status_code == 303, f'Creating {name} returned {made.status_code}.'
+        account = Session(instance, name, f'{name}-password')
+        account.login()
+        return account
+
+    def take_backup(account, password=''):
+        sent = account.post('/settings/backup', page='/settings', data={'backup_password': password, 'backup_password_again': password})
+        assert sent.headers['content-type'] == 'application/zip', f'Backup returned {sent.status_code}.'
+        return sent.content
+
+    def restore(account, content, **data):
+        """Restore a ZIP and return the message shown."""
+        sent = account.post('/settings/restore', page='/settings', data=data, files={'backup': ('backup.zip', content, 'application/zip')})
+        assert sent.status_code == 303, f'Restoring returned {sent.status_code}.'
+        shown = re.findall(r'<p class="notice" role="status">([^<]+)</p>', account.client.get('/settings').text)
+        return html.unescape(' '.join(shown))
+
+    def unpacked(content, password=''):
+        """Everything in a backup, comparable across accounts: note numbers and the creation time differ."""
+        import io
+        import pyzipper
+        bundle = pyzipper.AESZipFile(io.BytesIO(content))
+        bundle.setpassword(password.encode() or None)
+        found = {}
+        for info in bundle.infolist():
+            if info.filename != 'Contents.txt':
+                data = bundle.read(info)
+                if info.filename.startswith('Trackers/'):
+                    data = sorted(data.splitlines())
+                elif info.filename == 'Chartit/chart.json':
+                    data = json.loads(data)
+                found[re.sub(r' \(\d+\)\.txt$', '.txt', info.filename)] = data
+        return found
+
+    def same_backup(first, other):
+        assert first.keys() == other.keys(), f'Lost or added by restoring: {sorted(first.keys() ^ other.keys())}'
+        changed = [name for name in first if first[name] != other[name]]
+        assert not changed, f'Changed by restoring: {changed}'
+
+    def rebuilt(content, change):
+        """A copy of a backup with some entries replaced, added, or (None) removed."""
+        import io
+        import zipfile
+        source, output = zipfile.ZipFile(io.BytesIO(content)), io.BytesIO()
+        with zipfile.ZipFile(output, 'w') as target:
+            for name in source.namelist():
+                if name not in change:
+                    target.writestr(name, source.read(name))
+            for name, data in change.items():
+                if data is not None:
+                    target.writestr(name, data)
+        return output.getvalue()
+
+    def restore_roundtrip():
+        password = 'Restore pässword 2'
+        admin.post('/upload', data={'Type': 'Other'}, files=[('File', ('insurance.txt', b'Synthetic card.'))])
+        protected = take_backup(admin, password)
+        original = unpacked(protected, password)
+        fresh = new_account('synthetic-restore')
+        folder = instance.root / 'records' / 'Health_files_synthetic-restore'
+        for wrong in ('', 'not the password'):
+            message = restore(fresh, protected, restore_password=wrong)
+            assert 'password' in message and 'Restored' not in message, f'A wrong password was not explained: {message}'
+        message = restore(fresh, protected, restore_password=password)
+        assert message.startswith('Restored:') and 'Chartit' in message, message
+        same_backup(original, unpacked(take_backup(fresh)))
+        names = [name.removeprefix('Records/') for name in original if name.startswith('Records/')]
+        states = {}
+        for _ in range(200):
+            states = dict(instance.query("SELECT filename, state FROM analysis_job JOIN user ON user.id = user_id WHERE username = 'synthetic-restore'"))
+            if not {'queued', 'running', 'retry'} & set(states.values()):
+                break
+            time.sleep(2)
+        assert states.get('lab_results_2026-11-03.pdf') == 'ready', f'Restored records were not read: {states}'
+        assert 'lab_results_2026-11-03.pdf' in fresh.client.get('/summary/?search=hemoglobin').text, 'A restored record cannot be searched.'
+        kept_time = (folder / 'summary/lab_results_2026-11-03.pdf').stat().st_mtime - (
+            instance.root / 'records/Health_files/summary/lab_results_2026-11-03.pdf').stat().st_mtime
+        assert abs(kept_time) <= 2, 'A restored record lost its original date.'
+        again = restore(fresh, protected, restore_password=password)
+        assert again.startswith('Nothing new to restore.'), f'Restoring twice added something: {again}'
+        same_backup(original, unpacked(take_backup(fresh)))
+        assert not list(folder.glob('.restore-*')), 'Restoring left its working folder behind.'
+        return message
+    report.run('restore: a protected backup rebuilds an empty account exactly', restore_roundtrip)
+
+    def restore_safety():
+        plain = take_backup(admin)
+        account = new_account('synthetic-safety')
+        folder = instance.root / 'records' / 'Health_files_synthetic-safety'
+        account.post('/upload', data={'Type': 'HL_File'}, files=[('File', ('chest_xray_report_2026-10-28.txt', b'My own different file.'))])
+        form = account.client.get('/chart?edit=1').text
+        account.post('/chart', page='/chart?edit=1', data={'history_past': 'My own chart.',
+                     'chart_revision': re.search(r'name="chart_revision" value="([^"]*)"', form).group(1)})
+        before = unpacked(take_backup(account))
+        eicar = b'X5O!P%@AP[4\\PZX54(P^)7CC)7}$' + b'EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*'
+        import io
+        import zipfile
+        reader = zipfile.ZipFile(io.BytesIO(plain))
+        note = next(name for name in reader.namelist() if name.startswith('Notes/'))
+        other_zip = io.BytesIO()
+        with zipfile.ZipFile(other_zip, 'w') as target:
+            target.writestr('photo.txt', 'hello')
+        damaged = bytearray(plain)
+        start = reader.getinfo('Records/lab_results_2026-11-03.pdf').header_offset + 400
+        damaged[start:start + 40] = b'\0' * 40
+        for label, content, expected in (
+                ('not a ZIP', b'hello', 'not a ZIP'), ('another ZIP', other_zip.getvalue(), 'not a Darnahi backup'),
+                ('a damaged ZIP', bytes(damaged), 'damaged'),
+                ('a virus', rebuilt(plain, {'Records/new.txt': eicar}), 'malware'),
+                ('an edited note', rebuilt(plain, {note: b'broken'}), 'cannot be read as a note'),
+                ('a broken chart', rebuilt(plain, {'Chartit/chart.json': b'{"items": 4}'}), 'chart in this backup'),
+                ('an edited CSV', rebuilt(plain, {'Trackers/IBS.csv': b'kind,taken,meal,food,bristol,urgency,symptoms,severity,note\r\nfood,2026-12-01 10:00:00,brunch,x,,False,,,\r\n'}), 'Row 2')):
+            message = restore(account, content)
+            assert expected in message, f'Restoring {label} said: {message}'
+            same_backup(before, unpacked(take_backup(account)))
+        hostile = rebuilt(plain, {'Records/../../../escaped.txt': b'x', 'Records/.hidden.txt': b'x', 'Other files/summary/sneaky.txt': b'x',
+                                  'Records/sub/chart.json': b'{}', 'Records//abs.txt': b'x'})
+        message = restore(account, hostile)
+        assert 'Could not be restored' in message, f'Unsafe names were not reported: {message}'
+        stray = [p for p in instance.root.rglob('*') if p.name in ('escaped.txt', '.hidden.txt', 'sneaky.txt', 'abs.txt')]
+        assert not stray, f'A file escaped its folder: {stray}'
+        assert (folder / 'summary/chest_xray_report_2026-10-28.txt').read_bytes() == b'My own different file.', 'A file was overwritten.'
+        assert 'different file with the same name' in message and 'Your current Chartit was kept' in message, message
+        assert 'My own chart.' in account.client.get('/chart').text, 'The chart was replaced without asking.'
+        message = restore(account, plain, replace_chart='1')
+        assert 'Restored: Chartit' in message, message
+        assert 'My own chart.' not in account.client.get('/chart').text
+        saved = list(folder.glob('chart-before-restore-*.json'))
+        assert len(saved) == 1 and 'My own chart.' in saved[0].read_text(), 'The replaced chart was not kept.'
+        assert account.client.post('/settings/restore').status_code == 400, 'A restore started without a CSRF token.'
+        for path in PHONE_PAGES:
+            assert account.client.get(path, follow_redirects=True).status_code < 500, f'{path} fails after restoring.'
+    report.run('restore: bad files change nothing, and existing data is kept', restore_safety)
+
+    def restore_trackers():
+        from apple_health_sample import build as build_apple
+        from fitbit_sample import build as build_fitbit
+        for module, key, build in (('Applehealth', 'apple_health', build_apple), ('Fitbit', 'fitbit', build_fitbit)):
+            path = f'/modules/{module.lower()}?tab=import'
+            sample = instance.root / f'{key}-restore.zip'
+            build(sample, days=20, vary=True)
+            with sample.open('rb') as handle:
+                admin.post(path, data={'action': 'upload', 'routes': '1'}, files={'export': ('export.zip', handle, 'application/zip')}, page=path)
+            deadline = time.monotonic() + 120
+            while instance.query(f'SELECT state FROM {key}_import')[0][0] != 'ready':
+                assert time.monotonic() < deadline, f'The {module} import did not finish.'
+                time.sleep(1)
+        content = take_backup(admin)
+        original = unpacked(content)
+        for name in ('Weight, blood pressure and glucose', 'IBS', 'Anxiety distress ratings', 'Anxiety GAD-7', 'Strep checks', 'Sore-throat diary',
+                     'Immunizations and wellness', 'Apple Health by day', 'Apple Health workouts', 'Fitbit by day', 'Fitbit through the day', 'Fitbit sleep'):
+            assert f'Trackers/{name}.csv' in original, f'The backup has no {name}.'
+        fresh = new_account('synthetic-trackers')
+        message = restore(fresh, content)
+        assert message.startswith('Restored:') and 'tracker entries' in message, message
+        same_backup(original, unpacked(take_backup(fresh)))
+        again = restore(fresh, content)
+        assert again.startswith('Nothing new to restore.') and 'data was kept' in again, again
+        same_backup(original, unpacked(take_backup(fresh)))
+        broken = [path for path in PHONE_PAGES if path.startswith('/modules/') and (
+            page := fresh.client.get(path)).status_code != 200]
+        assert not broken, f'Modules do not open after restoring: {broken}'
+        assert 'Your current' not in fresh.client.get('/modules/applehealth').text and 'steps' in fresh.client.get('/modules/fitbit').text
+        # Backups made before recommendations were included must still restore.
+        import csv
+        import zipfile
+        name = 'Trackers/Immunizations and wellness.csv'
+        rows = list(csv.DictReader(io.StringIO(zipfile.ZipFile(io.BytesIO(content)).read(name).decode('utf-8-sig'), newline='')))
+        older = io.StringIO()
+        writer = csv.DictWriter(older, [key for key in rows[0] if key != 'recommendation'], extrasaction='ignore')
+        writer.writeheader()
+        writer.writerows(rows)
+        old = new_account('synthetic-older')
+        message_old = restore(old, rebuilt(content, {name: older.getvalue().encode('utf-8-sig')}))
+        assert message_old.startswith('Restored:'), f'An older backup was refused: {message_old}'
+        kept = len(unpacked(take_backup(old))[name])
+        assert kept == len(original[name]), f'An older backup restored {kept - 1} of {len(original[name]) - 1} Wellness entries.'
+        return message
+    report.run('modules: every tracker survives backup and restore', restore_trackers)
 
     def password_change():
         name, old, new = 'synthetic-three', 'synthetic-three-password', 'synthetic-three-changed'

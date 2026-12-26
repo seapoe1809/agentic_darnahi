@@ -17,6 +17,7 @@
 # *   You should have received a copy of the GNU General Public License
 # *   along with this program. If not, see <http://www.gnu.org/licenses/>.
 # */
+import filecmp
 import hashlib
 import hmac
 import io
@@ -55,7 +56,7 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.dialects.sqlite import insert
 
 from ask_intelligence import ATTACHMENT_REFERENCE, attachment_context, read_attachment
-from backup import account_files, write_backup
+from backup import MAX_RESTORE, Backup, RestoreError, account_files, write_backup
 from chart_intelligence import TOPICS, chart_topics, demographic_fields, render_chart_facts
 from health_mcp import HealthReadUnavailable, health_reads, make_grant, record_version
 from local_assistant import ModelUnavailable, answer_question, draft_note, explain_excerpts, summarize_specialty, tag_document
@@ -76,7 +77,7 @@ from record_intelligence import (
 )
 from records import (
     MAX_FILE_BYTES, RECORD_TYPES, ScannerUnavailable, document_tags, find_record, forget_indexed_file, list_records,
-    record_type, store_uploads,
+    record_path, record_type, scan_uploads, store_uploads,
 )
 from record_sharing import ARCHIVE_NAME, SHARE_MINUTES, ShareUnavailable, build_archive, start_share
 from specialties import NOTE_CATEGORIES, SCOPES, bundled_package
@@ -86,9 +87,11 @@ BASE_DIR = Path(__file__).resolve().parent
 
 
 class DarnahiRequest(FlaskRequest):
-    """Large Apple Health uploads spool to the instance folder (the /data volume in Docker), not /tmp."""
+    """Large Apple Health, Fitbit and backup uploads spool to the instance folder (the /data volume in Docker), not /tmp."""
 
     def _get_file_stream(self, total_content_length, content_type, filename=None, content_length=None):
+        if self.path == '/settings/restore':  # Python 3.10's in-memory upload object cannot be read as a ZIP.
+            return tempfile.TemporaryFile(dir=app.instance_path, prefix='.upload-')
         if self.path in ('/modules/applehealth', '/modules/fitbit') and total_content_length and total_content_length > 32 * 1024 * 1024:
             directory = Path(app.instance_path) / 'apple_health'
             directory.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -666,6 +669,8 @@ def validate_request():
         request.max_content_length = applehealth.MAX_UPLOAD
     elif request.method == 'POST' and request.path == '/modules/fitbit':
         request.max_content_length = fitbit.MAX_UPLOAD
+    elif request.method == 'POST' and request.path == '/settings/restore':
+        request.max_content_length = MAX_RESTORE
     if request.method in {'POST', 'PUT', 'PATCH', 'DELETE'}:
         sent = request.headers.get('X-CSRF-Token') or request.form.get('csrf_token', '')
         expected = session.get('csrf')
@@ -2107,7 +2112,7 @@ def backup_tables(user_id):
         query = db.select(*columns).where(table.c.user_id == user_id)
         if name == 'immunization':
             detail = WellnessEntryDetail.__table__
-            columns.append(detail.c.kind)
+            columns += [detail.c.kind, detail.c.recommendation]
             query = db.select(*columns).select_from(table.outerjoin(detail, detail.c.entry_id == table.c.id)).where(
                 table.c.user_id == user_id)
         yield title, [column.name for column in columns], [tuple(row) for row in db.session.execute(query)]
@@ -2119,12 +2124,12 @@ def download_backup():
     password = request.form.get('backup_password', '')
     if password != request.form.get('backup_password_again', '') or len(password.encode()) > 128:
         flash('The two backup passwords do not match. Enter the same one twice, up to 128 bytes, or leave both empty.')
-        return redirect(url_for('settings', _anchor='backup'), code=303)
+        return redirect(url_for('settings'), code=303)
     folder = account_directory()
     needed = sum(path.stat().st_size for path, _ in account_files(folder)) + 50 * 1024 * 1024
     if needed > shutil.disk_usage(app.instance_path).free:
         flash('This server does not have enough free space to prepare the backup.')
-        return redirect(url_for('settings', _anchor='backup'), code=303)
+        return redirect(url_for('settings'), code=303)
     notes = [(note.id, note.title, note.recorded_at, NOTE_CATEGORIES.get(category, 'General'), note.body)
              for note, category in db.session.query(PersonalNote, PersonalNoteCategory.category).outerjoin(
                  PersonalNoteCategory, PersonalNoteCategory.note_id == PersonalNote.id).filter(
@@ -2142,7 +2147,283 @@ def download_backup():
     except OSError:
         stream.close()
         flash('The backup could not be prepared. Ask your server administrator to check storage and permissions.')
-        return redirect(url_for('settings', _anchor='backup'), code=303)
+        return redirect(url_for('settings'), code=303)
+
+
+# Values the pages look up by name. A CSV edited by hand must not be able to break a page.
+RESTORE_CHECKS = {
+    'measurement': lambda row: row['kind'] in measurements.KINDS and (row['kind'] != 'bp' or row['value2'] is not None) and (
+        row['context'] is None or row['context'] in measurements.GLUCOSE_CONTEXTS),
+    'measurement_setting': lambda row: row['weight_unit'] in ('kg', 'lb'),
+    'ibs_entry': lambda row: (row['kind'] == 'food' and row['meal'] in ibs.MEALS and row['food']) or (
+        row['kind'] == 'symptom' and (row['bristol'] is None or row['bristol'] in ibs.BRISTOL)),
+    'anxiety_entry': lambda row: row['suds'] in anxiety.SUDS_LEVELS and (
+        row['suds_after'] is None or row['suds_after'] in anxiety.SUDS_LEVELS),
+    'gad7_result': lambda row: re.fullmatch('[0-3]{7}', row['answers']) and row['score'] == sum(map(int, row['answers'])),
+    'strep_check': lambda row: row['age'] in strep.AGES,
+    'strep_log': lambda row: row['test'] in strep.TESTS and row['temp_unit'] in ('C', 'F'),
+    'immunization': lambda row: row['vaccine'],
+}
+
+
+def restored_value(column, text):
+    """Turn CSV text back into the column's own type."""
+    if text == '' and column.nullable:
+        return None
+    kind = column.type
+    if isinstance(kind, db.Boolean):
+        return {'True': True, 'False': False}[text]
+    if isinstance(kind, db.Integer):
+        return int(text)
+    if isinstance(kind, db.Float):
+        if not np.isfinite(value := float(text)):
+            raise ValueError
+        return value
+    if isinstance(kind, db.DateTime):
+        return datetime.fromisoformat(text)
+    if isinstance(kind, db.Date):
+        return date.fromisoformat(text)
+    if getattr(kind, 'length', None) and len(text) > kind.length:
+        raise ValueError
+    return text
+
+
+def read_restored_tables(backup):
+    """{table name: [row, ...]} with every value checked, before anything is saved."""
+    tables = {}
+    for name, title in BACKUP_TABLES.items():
+        columns = [column for column in db.metadata.tables[name].columns if column.name not in {'id', 'user_id'}]
+        rows = []
+        for number, text in enumerate(backup.table(title), 2):
+            try:
+                row = {column.name: restored_value(column, text[column.name]) for column in columns}
+                if not RESTORE_CHECKS.get(name, lambda row: True)(row):
+                    raise ValueError
+            except (KeyError, TypeError, ValueError, OverflowError):
+                raise RestoreError(f'Row {number} of “{title}.csv” was changed and cannot be read. Nothing was restored.') from None
+            if name == 'immunization':
+                kind, key = text.get('kind') or '', text.get('recommendation') or ''
+                row['detail'] = (kind, key if key in RECOMMENDATIONS else None) if kind in {'immunization', 'wellness'} else None
+            rows.append(row)
+        tables[name] = rows
+    return tables
+
+
+def restore_tables(user_id, tables):
+    """Add rows that are not here yet. Returns (added, already here, device imports left alone)."""
+    added = same = 0
+    kept = []
+    for module, names in MODULE_TABLES.items():
+        if not any(tables[name] for name in names):
+            continue
+        if module in (APPLE_HEALTH, FITBIT):
+            # Daily totals from two imports cannot be mixed, so an existing import stays as it is.
+            importing = db.session.get(AppleHealthImport if module == APPLE_HEALTH else FitbitImport, user_id)
+            if (importing and importing.state in ('queued', 'running')) or any(db.session.execute(
+                    db.select(db.metadata.tables[name].c.user_id).where(db.metadata.tables[name].c.user_id == user_id).limit(1)
+            ).first() for name in names):
+                kept.append(MODULES[module][0])
+                continue
+        for name in names:
+            table = db.metadata.tables[name]
+            columns = [column for column in table.columns if column.name not in {'id', 'user_id'}]
+            own_key = [column.name for column in table.primary_key if column.name != 'user_id']
+            # A Wellness entry loses its attachment when that file is deleted, but it is still the same entry.
+            compared = [column.name for column in columns if column.name != 'attachment'] if own_key == ['id'] else own_key
+            here = {tuple(row) for row in db.session.execute(
+                db.select(*(table.c[key] for key in compared)).where(table.c.user_id == user_id))} if compared else set(
+                db.session.execute(db.select(table.c.user_id).where(table.c.user_id == user_id)).scalars())
+            fresh = []
+            for row in tables[name]:
+                key = tuple(row[column] for column in compared) if compared else user_id
+                if key in here:
+                    same += 1
+                    continue
+                here.add(key)
+                detail = row.pop('detail', None)
+                if name == 'immunization':
+                    saved = Immunization(user_id=user_id, **row)
+                    db.session.add(saved)
+                    db.session.flush()
+                    if detail:
+                        db.session.add(WellnessEntryDetail(entry_id=saved.id, kind=detail[0], recommendation=detail[1]))
+                    added += 1
+                else:
+                    fresh.append({'user_id': user_id, **row})
+            for start in range(0, len(fresh), 5000):
+                db.session.execute(table.insert(), fresh[start:start + 5000])
+            added += len(fresh)
+        db.session.execute(insert(EnabledModule).values(user_id=user_id, module=module).on_conflict_do_nothing())
+    if tables['wellness_profile'] and not db.session.get(WellnessProfile, user_id):
+        db.session.add(WellnessProfile(user_id=user_id, **tables['wellness_profile'][0]))
+    return added, same, kept
+
+
+def restore_notes(user_id, notes):
+    names = {title: key for key, title in NOTE_CATEGORIES.items()}
+    here = {(note.title, note.recorded_at, note.body) for note in PersonalNote.query.filter_by(user_id=user_id)}
+    added = 0
+    for title, day, clock, category, body in notes:
+        recorded = day.isoformat() + (f'T{clock:%H:%M}' if clock else '')
+        if (title, recorded, body) in here:
+            continue
+        here.add((title, recorded, body))
+        note = PersonalNote(user_id=user_id, title=title, body=body, date=day)
+        db.session.add(note)
+        db.session.flush()
+        db.session.add(PersonalNoteCategory(note_id=note.id, category=names.get(category, 'general')))
+        if clock:
+            db.session.add(PersonalNoteTime(note_id=note.id, clock=clock))
+        added += 1
+    return added, len(notes) - added
+
+
+def restore_backup(backup, *, replace_chart=False):
+    """Add everything in a backup that this account does not have. Existing files and entries are never changed."""
+    folder, summary, mirror = account_directory(), account_directory('summary_dir'), account_directory('ocr_files')
+    if backup.size * 2 + 100 * 1024 * 1024 > shutil.disk_usage(app.config['RECORD_ROOT']).free:
+        raise RestoreError('This server does not have enough free space to restore the backup.')
+    # Read and check everything first, so a damaged backup changes nothing.
+    chart, notes, tables = backup.chart(), list(backup.notes()), read_restored_tables(backup)
+    result = {'files': 0, 'same': 0, 'different': [], 'refused': [], 'chart': None}
+    published, records = [], []
+    folder.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=folder, prefix='.restore-') as workspace, chart_lock(summary):
+        staged = []
+        for name, root, relative, saved in backup.files():
+            if relative == 'medical_records.db':
+                continue  # An index kept by older versions; Darnahi rebuilds what it needs.
+            try:
+                target = record_path(summary if root else folder, relative)
+                if not root and (relative.split('/')[0].casefold() == 'summary' or '/' not in relative and
+                                 (folder / relative).is_dir()):
+                    raise ValueError
+            except ValueError:
+                result['refused'].append(relative)
+                continue
+            copy = Path(workspace) / str(len(staged))
+            with open(copy, 'xb', opener=lambda path, flags: os.open(path, flags, 0o600)) as output:
+                for block in backup.blocks(name):
+                    output.write(block)
+            if target.is_file():
+                if filecmp.cmp(target, copy, shallow=False):
+                    result['same'] += 1
+                else:
+                    result['different'].append(relative)
+                copy.unlink()
+                continue
+            if target.exists() or any(parent.is_file() for parent in target.parents):
+                result['refused'].append(relative)
+                copy.unlink()
+                continue
+            os.utime(copy, (saved, saved))
+            staged.append((copy, target, relative if root else None))
+        for start in range(0, len(staged), 400):
+            group = [copy for copy, _, _ in staged[start:start + 400]]
+            scan_uploads(app.config['UPLOAD_SCANNER'], group,
+                         timeout=120 + sum(path.stat().st_size for path in group) // 2_000_000)
+        chart_path = summary / 'chart.json'
+        previous = chart_path.read_bytes() if chart_path.is_file() else None
+        try:
+            for copy, target, record in staged:
+                targets = [target]
+                if record is not None and not (second := mirror / record).exists():
+                    targets.append(second)
+                for place in targets:
+                    place.parent.mkdir(parents=True, exist_ok=True)
+                    os.link(copy, place)
+                    published.append(place)
+                if record is not None:
+                    records.append(record)
+            result['files'] = len(staged)
+            result['notes'], notes_here = restore_notes(current_user.id, notes)
+            result['entries'], entries_here, result['kept'] = restore_tables(current_user.id, tables)
+            result['same'] += notes_here + entries_here
+            if chart is not None:
+                try:
+                    unchanged = previous is not None and json.loads(previous) == chart
+                except ValueError:
+                    unchanged = False
+                if previous is None or (replace_chart and not unchanged):
+                    if previous is not None:
+                        keep = folder / f'chart-before-restore-{datetime.now():%Y-%m-%d-%H%M%S}.json'
+                        keep.write_bytes(previous)
+                        published.append(keep)
+                    write_chart(summary, chart)
+                    result['chart'] = 'restored'
+                elif not unchanged:
+                    result['chart'] = 'kept'
+            queue_health_files(current_user.id, summary, records)
+            db.session.commit()
+        except BaseException:
+            db.session.rollback()
+            for place in reversed(published):
+                place.unlink(missing_ok=True)
+            if result['chart'] == 'restored':
+                chart_path.unlink(missing_ok=True) if previous is None else chart_path.write_bytes(previous)
+            raise
+    return result
+
+
+def restore_message(result):
+    def count(number, word):
+        return f'{number:,} {word}' if number == 1 else f'{number:,} {word[:-1] + "ies" if word.endswith("y") else word + "s"}'
+
+    def names(items):
+        return ', '.join(item if len(item) <= 60 else '…' + item[-59:] for item in items[:3]) + (f' and {len(items) - 3} more' if len(items) > 3 else '')
+    parts = [count(number, word) for number, word in (
+        (result['files'], 'file'), (result['notes'], 'note'), (result['entries'], 'tracker entry')) if number]
+    if result['chart'] == 'restored':
+        parts.append('Chartit')
+    lines = [f'Restored: {", ".join(parts)}.' if parts else 'Nothing new to restore.']
+    if result['same']:
+        lines.append(f'{result["same"]:,} already here.')
+    if result['chart'] == 'kept':
+        lines.append('Your current Chartit was kept. To use the one in the backup, restore again and tick “Replace my current Chartit”.')
+    if result['different']:
+        lines.append(f'You already have a different file with the same name, so yours was kept: {names(result["different"])}.')
+    if result['kept']:
+        lines.append(f'Your current {" and ".join(result["kept"])} data was kept.')
+    if result['refused']:
+        lines.append(f'Could not be restored: {names(result["refused"])}.')
+    if result['files']:
+        lines.append('Darnahi is reading the restored records now.')
+    return ' '.join(lines)
+
+
+@app.post('/settings/restore')
+@login_required
+def restore_from_backup():
+    import fcntl
+
+    upload = request.files.get('backup')
+    back = redirect(url_for('settings'), code=303)
+    if not upload or not upload.filename:
+        flash('Choose a backup ZIP to restore.')
+        return back
+    folder = account_directory()
+    folder.mkdir(parents=True, exist_ok=True)
+    with (folder / '.restore.lock').open('a') as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            flash('A restore is already running. Wait for it to finish.')
+            return back
+        try:
+            result = restore_backup(Backup(upload.stream, request.form.get('restore_password', '')),
+                                    replace_chart=request.form.get('replace_chart') == '1')
+        except RestoreError as issue:
+            flash(str(issue))
+        except ValueError:
+            flash('A file in this backup did not pass the malware check. Nothing was restored.')
+        except ScannerUnavailable:
+            flash('The upload scanner is unavailable, so nothing was restored. Ask your server administrator to check ClamAV.')
+        except (OSError, SQLAlchemyError):
+            app.logger.exception('Restore failed')
+            flash('The backup could not be restored, and nothing was changed. Ask your server administrator to check storage.')
+        else:
+            flash(restore_message(result))
+    return back
 
 
 @app.get('/connect_nc')
@@ -2259,6 +2540,13 @@ FITBIT = 'Fitbit'
 NATIVE_MODULES = {IMMUNIZATION: 'immunization_tracker', MEASUREMENTS: 'measurement_tracker', IBS: 'ibs_tracker',
                   ANXIETY: 'anxiety_tracker', STREP: 'strep_tracker',
                   APPLE_HEALTH: 'applehealth_tracker', FITBIT: 'fitbit_tracker'}
+# The backup tables each module owns.
+MODULE_TABLES = {
+    MEASUREMENTS: ('measurement', 'measurement_setting', 'glucose_profile'), IBS: ('ibs_entry',),
+    ANXIETY: ('anxiety_entry', 'gad7_result'), STREP: ('strep_check', 'strep_log'),
+    IMMUNIZATION: ('immunization',), APPLE_HEALTH: tuple(name for name in BACKUP_TABLES if name.startswith('apple_health')),
+    FITBIT: tuple(name for name in BACKUP_TABLES if name.startswith('fitbit')),
+}
 
 
 def module_enabled(module):
@@ -3460,6 +3748,7 @@ def page_error(error):
         404: 'This page or record could not be found.',
         413: ('Keep the Apple Health export under 4 GB.' if request.path == '/modules/applehealth' else
               'Keep the Fitbit Takeout zip under 8 GB.' if request.path == '/modules/fitbit' else
+              'Keep the backup ZIP under 8 GB.' if request.path == '/settings/restore' else
               'Keep each file under 25 MB and the full upload under 128 MB.'),
     }
     return render_template('page_error.html', message=help_text.get(error.code, error.description)), error.code

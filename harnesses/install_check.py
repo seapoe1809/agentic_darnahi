@@ -5,7 +5,7 @@
 
 It answers the installer's questions in a real terminal (first-time setup asks for the ADMIN password), waits for
 http://localhost:3001, signs in, uploads a synthetic lab report through the virus scanner, opens every module,
-downloads a backup and deletes the report. Never run it where Darnahi already holds data: it refuses to.
+downloads a backup, deletes the report and restores it. Never run it where Darnahi already holds data: it refuses to.
 """
 import argparse
 import io
@@ -116,6 +116,10 @@ def use_app(expect_models):
     step('backup holds the record', f'Records/{SAMPLE}' in names, str(saved.status_code))
     post(f'/summary/{SAMPLE}/delete', f'/summary/{SAMPLE}')
     step('deleted record is gone', client.get(f'/summary/{SAMPLE}').status_code == 404)
+    post('/settings/restore', '/settings', files=[('backup', ('backup.zip', saved.content))])
+    message = re.findall(r'<p class="notice" role="status">([^<]+)', client.get('/settings').text)
+    back = client.get(f'/summary/{SAMPLE}?download=1')
+    step('backup restores the deleted record', back.status_code == 200 and back.content == contents, ' '.join(message))
 
 
 def main():

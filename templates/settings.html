@@ -40,6 +40,18 @@
     <button class="primary" type="submit">Download backup</button>
   </form>
 </section>
+<section class="panel stack" id="restore" aria-labelledby="restore-title">
+  <h2 id="restore-title">Restore a backup</h2>
+  <p>Add everything from a Darnahi backup ZIP to this account. Files and entries you already have are not changed or added twice.</p>
+  <form class="stack" method="post" action="{{ url_for('restore_from_backup') }}" enctype="multipart/form-data" data-local-work>
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <label>Backup ZIP <input name="backup" type="file" accept=".zip,application/zip" required></label>
+    <label>Backup password, if you set one <input name="restore_password" type="password" autocomplete="off" maxlength="128"></label>
+    <label class="choice"><input name="replace_chart" type="checkbox" value="1"> <span class="choice-text">Replace my current Chartit<small>A copy of the current one is saved in your account files.</small></span></label>
+    <button type="submit" data-local-progress="Checking and restoring your backup. Keep this page open; a large one can take several minutes.">Restore backup</button>
+    <p class="notice" role="status" data-local-status hidden></p>
+  </form>
+</section>
 <section class="panel stack">
   <h2>Connect another device</h2>
   <p>Scan this QR code from a device that can reach your home server.</p>

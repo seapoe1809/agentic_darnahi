@@ -211,12 +211,12 @@ def store_uploads(files, directory, scanner, second_directory=None, *, reserved_
     return list(saved)
 
 
-def scan_uploads(scanner, files):
+def scan_uploads(scanner, files, timeout=120):
     try:
         command = [scanner, '--no-summary']
         if database := os.environ.get('DARNAHI_CLAMAV_DATABASE'):
             command.extend(['--database', database])
-        result = subprocess.run([*command, *files], capture_output=True, timeout=120)
+        result = subprocess.run([*command, *files], capture_output=True, timeout=timeout)
     except (OSError, subprocess.TimeoutExpired) as issue:
         raise ScannerUnavailable from issue
     if result.returncode == 1:

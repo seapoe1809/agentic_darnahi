@@ -164,6 +164,10 @@ def capture(instance, out):
                 ('record-delete-mobile', '/summary/chest_xray_report_2026-10-28.txt', '.text-preview')):
             shot(phone, name, path, top)
 
+        phone.goto(instance.base + '/settings')
+        phone.evaluate("() => scrollBy(0, document.querySelector('#restore').getBoundingClientRect().bottom - innerHeight + 80)")
+        shot(phone, 'restore-mobile')
+
         phone.goto(instance.base + '/notes/new')
         phone.fill('[name=title]', 'Fever and chills')
         phone.fill('[name=body]', 'Temperature 38.4 C at 08:00 with chills since last night. No cough. Paracetamol helped.')

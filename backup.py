@@ -1,11 +1,12 @@
-"""Write one account's files, notes, chart and tracker entries to a ZIP the owner can keep."""
+"""Write one account's files, notes, chart and tracker entries to a ZIP the owner can keep, and read it back."""
 import csv
 import filecmp
 import io
 import json
 import os
 import re
-from datetime import datetime
+import zlib
+from datetime import date, datetime
 from pathlib import Path
 
 import pyzipper
@@ -100,7 +101,7 @@ def write_backup(target, folder, notes, tables, password=''):
         if skipped:
             contents += ['', 'Could not be included:', *skipped]
         contents += ['', 'Not included: your password, Darnabot conversations, and AI summaries.',
-                     'To put files back, add them in Records. CSV files open in any spreadsheet app.']
+                     'To put this back, choose Restore a backup in Settings. CSV files open in any spreadsheet app.']
         bundle.writestr('Contents.txt', '\n'.join(contents) + '\n')
     return skipped
 
@@ -111,3 +112,111 @@ def entry(name, path, stored):
     info.compress_type = pyzipper.ZIP_STORED if stored else pyzipper.ZIP_DEFLATED
     info.external_attr = 0o600 << 16
     return info
+
+
+MAX_RESTORE = 8 * 1024 ** 3        # the ZIP itself, and separately everything unpacked from it
+MAX_ENTRIES = 50_000
+MAX_TEXT = 256 * 1024 ** 2         # one CSV, note or chart, which is read into memory
+
+
+class RestoreError(ValueError):
+    """The ZIP cannot be restored. The message is shown to the account owner."""
+
+
+class Backup:
+    """A checked backup ZIP. Nothing outside the staging folder is written here."""
+
+    def __init__(self, stream, password=''):
+        try:
+            self.bundle = pyzipper.AESZipFile(stream)
+        except (pyzipper.BadZipFile, OSError, ValueError):
+            raise RestoreError('This file is not a ZIP. Choose the darnahi-backup ZIP you downloaded.') from None
+        self.entries = [info for info in self.bundle.infolist() if not info.is_dir()]
+        if 'Contents.txt' not in self.bundle.namelist():
+            raise RestoreError('This ZIP is not a Darnahi backup. Choose the darnahi-backup ZIP you downloaded.')
+        if any(info.flag_bits & 1 for info in self.entries):
+            if not password:
+                raise RestoreError('This backup is protected. Enter the password you chose when you downloaded it.')
+            self.bundle.setpassword(password.encode())
+        if len(self.entries) > MAX_ENTRIES or self.size > MAX_RESTORE:
+            raise RestoreError('This backup is too large to restore here.')
+        if not self.read('Contents.txt').startswith('Darnahi backup'):
+            raise RestoreError('This ZIP is not a Darnahi backup. Choose the darnahi-backup ZIP you downloaded.')
+
+    @property
+    def size(self):
+        return sum(info.file_size for info in self.entries)
+
+    def open(self, name):
+        try:
+            return self.bundle.open(name)
+        except RuntimeError:
+            raise RestoreError('The backup password is not correct.') from None
+        except (pyzipper.BadZipFile, NotImplementedError, OSError, zlib.error):
+            raise RestoreError('This backup is damaged. Try another copy of it.') from None
+
+    def blocks(self, name):
+        try:
+            with self.open(name) as source:
+                while block := source.read(1024 * 1024):
+                    yield block
+        except (pyzipper.BadZipFile, EOFError, zlib.error):
+            raise RestoreError('This backup is damaged. Try another copy of it.') from None
+
+    def read(self, name):
+        if self.bundle.getinfo(name).file_size > MAX_TEXT:
+            raise RestoreError(f'{name} is too large to restore.')
+        try:
+            return b''.join(self.blocks(name)).decode('utf-8-sig')
+        except UnicodeDecodeError:
+            raise RestoreError(f'{name} is not readable text.') from None
+
+    def files(self):
+        """(entry name, 'summary' or '', path inside it, saved time) for each original file."""
+        for info in self.entries:
+            for prefix, root in (('Records/', 'summary'), ('Other files/', '')):
+                if info.filename.startswith(prefix):
+                    try:
+                        saved = datetime(*info.date_time).timestamp()
+                    except (ValueError, OverflowError):
+                        saved = datetime.now().timestamp()
+                    yield info.filename, root, info.filename[len(prefix):], saved
+
+    def chart(self):
+        if 'Chartit/chart.json' not in self.bundle.namelist():
+            return None
+        try:
+            data = json.loads(self.read('Chartit/chart.json'))
+            if not isinstance(data.get('items'), list) or not isinstance(data.get('darnahiHistory', {}), dict):
+                raise ValueError
+            chart_text(data)
+        except (ValueError, AttributeError, TypeError) as issue:
+            if isinstance(issue, RestoreError):
+                raise
+            raise RestoreError('The chart in this backup cannot be read.') from None
+        return data
+
+    def notes(self):
+        """(title, date, time or None, category name, body) for each note."""
+        for info in self.entries:
+            if not info.filename.startswith('Notes/'):
+                continue
+            try:
+                title, recorded, category, blank, body = self.read(info.filename).split('\n', 4)
+                day, _, clock = recorded.partition('T')
+                body = body.removesuffix('\n')
+                if blank or not 1 <= len(title) <= 120 or not 1 <= len(body) <= 10_000:
+                    raise ValueError
+                yield title, date.fromisoformat(day), datetime.strptime(clock, '%H:%M').time() if clock else None, category, body
+            except ValueError as issue:
+                if isinstance(issue, RestoreError):
+                    raise
+                raise RestoreError(f'{info.filename} was changed and cannot be read as a note.') from None
+
+    def table(self, name):
+        """Rows of one tracker CSV as dictionaries of text, or an empty list."""
+        entry_name = f'Trackers/{name}.csv'
+        if entry_name not in self.bundle.namelist():
+            return []
+        csv.field_size_limit(MAX_TEXT)
+        return list(csv.DictReader(io.StringIO(self.read(entry_name), newline='')))
